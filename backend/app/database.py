@@ -1,0 +1,154 @@
+"""SQLite database connection, schema initialization, migrations, and activity logging."""
+
+import sqlite3
+from pathlib import Path
+from flask import current_app, g
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS medicines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    generic_name TEXT NOT NULL,
+    brand_names TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL,
+    dosage_forms TEXT NOT NULL DEFAULT '',
+    general_purpose TEXT NOT NULL,
+    common_uses TEXT NOT NULL,
+    mechanism_of_action TEXT NOT NULL DEFAULT '',
+    side_effects TEXT NOT NULL,
+    precautions TEXT NOT NULL,
+    contraindications TEXT NOT NULL DEFAULT '',
+    drug_interactions TEXT NOT NULL DEFAULT '',
+    storage_info TEXT NOT NULL DEFAULT '',
+    disclaimer TEXT NOT NULL,
+    source_note TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS uploaded_prescriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    original_filename TEXT NOT NULL,
+    stored_filename TEXT NOT NULL UNIQUE,
+    file_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    image_width INTEGER,
+    image_height INTEGER,
+    status TEXT NOT NULL DEFAULT 'uploaded',
+    ocr_status TEXT NOT NULL DEFAULT 'not_run',
+    ocr_text TEXT,
+    notes TEXT,
+    uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    action_type TEXT NOT NULL,
+    description TEXT NOT NULL,
+    entity_type TEXT,
+    entity_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_medicines_name ON medicines (name);
+CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name);
+CREATE INDEX IF NOT EXISTS idx_medicines_category ON medicines (category);
+CREATE INDEX IF NOT EXISTS idx_prescriptions_user ON uploaded_prescriptions (user_id, uploaded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_user ON user_activity (user_id, created_at DESC);
+"""
+
+# Safe additive columns for existing SQLite databases created before expansion
+MEDICINE_EXTRA_COLUMNS = [
+    ("brand_names", "TEXT NOT NULL DEFAULT ''"),
+    ("dosage_forms", "TEXT NOT NULL DEFAULT ''"),
+    ("mechanism_of_action", "TEXT NOT NULL DEFAULT ''"),
+    ("contraindications", "TEXT NOT NULL DEFAULT ''"),
+    ("drug_interactions", "TEXT NOT NULL DEFAULT ''"),
+    ("storage_info", "TEXT NOT NULL DEFAULT ''"),
+]
+
+
+def _ensure_medicine_columns(conn: sqlite3.Connection) -> None:
+    """Safely add new clinical columns to existing medicines tables if missing."""
+    existing = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(medicines)").fetchall()
+    }
+    for col_name, col_def in MEDICINE_EXTRA_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE medicines ADD COLUMN {col_name} {col_def}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name)"
+    )
+
+
+def get_db() -> sqlite3.Connection:
+    """Return a per-request SQLite connection with row dictionary access."""
+    if "db" not in g:
+        db_path = Path(current_app.config["DATABASE_PATH"])
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        g.db = conn
+    return g.db
+
+
+def close_db(_error=None) -> None:
+    """Close the per-request SQLite connection if open."""
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db(app) -> None:
+    """Create database tables, apply safe migrations, and seed the medicine catalog."""
+    db_path = Path(app.config["DATABASE_PATH"])
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        conn.executescript(SCHEMA_SQL)
+        _ensure_medicine_columns(conn)
+        from app.seed_data import seed_medicines
+
+        seed_medicines(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def log_activity(
+    user_id: int,
+    action_type: str,
+    description: str,
+    entity_type: str | None = None,
+    entity_id: int | None = None,
+) -> None:
+    """Record a user action in the user_activity table."""
+    db = get_db()
+    db.execute(
+        """
+        INSERT INTO user_activity (user_id, action_type, description, entity_type, entity_id)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (user_id, action_type, description, entity_type, entity_id),
+    )
+    db.commit()
