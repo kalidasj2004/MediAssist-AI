@@ -7,6 +7,7 @@ import DashboardPage from "./pages/DashboardPage.jsx";
 import MedicinesPage from "./pages/MedicinesPage.jsx";
 import MedicineDetailPage from "./pages/MedicineDetailPage.jsx";
 import PrescriptionUploadPage from "./pages/PrescriptionUploadPage.jsx";
+import MedicalReportsPage from "./pages/MedicalReportsPage.jsx";
 import ProfilePage from "./pages/ProfilePage.jsx";
 import PlannedModulePage from "./pages/PlannedModulePage.jsx";
 
@@ -49,6 +50,18 @@ export default function App() {
                 <PrescriptionUploadPage />
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/medical-reports"
+            element={
+              <ProtectedRoute>
+                <MedicalReportsPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/planned/medical-reports"
+            element={<Navigate to="/medical-reports" replace />}
           />
           <Route
             path="/profile"

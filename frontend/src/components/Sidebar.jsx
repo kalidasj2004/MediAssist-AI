@@ -18,7 +18,7 @@ const NAV_ITEMS = [
   { label: "Medicine Lookup", to: "/medicines", icon: Pill },
   { label: "Prescription Analysis", to: "/prescriptions", icon: FileSearch },
   { label: "Drug Interaction Checker", to: "/planned/drug-interactions", icon: ShieldAlert },
-  { label: "Medical Reports", to: "/planned/medical-reports", icon: FileText },
+  { label: "Medical Reports", to: "/medical-reports", icon: FileText },
   { label: "Alternative Medicines", to: "/planned/alternatives", icon: Repeat2 },
   { label: "Manual Entry", to: "/planned/manual-entry", icon: ClipboardList },
   { label: "My Profile", to: "/profile", icon: UserRound },

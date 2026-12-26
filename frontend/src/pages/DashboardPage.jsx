@@ -46,6 +46,10 @@ function getActivityVisual(actionType) {
       return { icon: Upload, cls: "bg-[#e7f6f4] text-[#079d91]" };
     case "prescription_deleted":
       return { icon: Trash2, cls: "bg-red-50 text-red-600" };
+    case "report_analyzed":
+      return { icon: FileText, cls: "bg-[#e7f6f4] text-[#079d91]" };
+    case "report_deleted":
+      return { icon: Trash2, cls: "bg-red-50 text-red-600" };
     case "login":
       return { icon: LogIn, cls: "bg-slate-100 text-[#172b45]" };
     case "logout":
@@ -87,12 +91,12 @@ const QUICK_ACCESS = [
   },
   {
     title: "Medical Report Analysis",
-    desc: "Understand lab values and medical terminology.",
-    to: "/planned/medical-reports",
+    desc: "Detect abnormal lab values with safe guidance.",
+    to: "/medical-reports",
     icon: FileText,
-    iconBg: "bg-slate-100 text-[#718096]",
-    available: false,
-    cta: "Details",
+    iconBg: "bg-[#e7f6f4] text-[#079d91]",
+    available: true,
+    cta: "Analyze Reports",
   },
 ];
 
@@ -306,7 +310,7 @@ export default function DashboardPage() {
                       </span>
                     </div>
                     <p className="mt-2.5 font-display text-2xl font-bold text-[#172b45]">
-                      {summary?.stats?.prescriptions_uploaded ?? 0}
+                      {summary?.stats?.saved_records ?? summary?.stats?.prescriptions_uploaded ?? 0}
                     </p>
                     <p className="mt-0.5 text-[11px] text-[#718096]">Saved</p>
                   </div>

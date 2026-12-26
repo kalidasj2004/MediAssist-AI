@@ -89,4 +89,21 @@ export const api = {
     }),
   deletePrescription: (id) =>
     request(`/prescriptions/${id}`, { method: "DELETE" }),
+
+  // Medical Reports & Smart Health Alerts (Automated Upload Pipeline)
+  getReports: () => request("/reports"),
+  getReportById: (id) => request(`/reports/${id}`),
+  uploadAndAnalyzeReport: (formData) =>
+    request("/reports/upload-analyze", {
+      method: "POST",
+      body: formData,
+      isFormData: true,
+    }),
+  correctReportResult: (reportId, resultId, payload) =>
+    request(`/reports/${reportId}/results/${resultId}`, {
+      method: "PATCH",
+      body: payload,
+    }),
+  deleteReport: (id) =>
+    request(`/reports/${id}`, { method: "DELETE" }),
 };

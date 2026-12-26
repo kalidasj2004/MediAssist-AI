@@ -65,11 +65,51 @@ CREATE TABLE IF NOT EXISTS user_activity (
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS medical_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    report_date TEXT,
+    lab_name TEXT,
+    patient_age INTEGER,
+    patient_sex TEXT,
+    fasting_status TEXT,
+    notes TEXT,
+    total_tests INTEGER NOT NULL DEFAULT 0,
+    normal_count INTEGER NOT NULL DEFAULT 0,
+    above_count INTEGER NOT NULL DEFAULT 0,
+    below_count INTEGER NOT NULL DEFAULT 0,
+    verification_count INTEGER NOT NULL DEFAULT 0,
+    critical_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS medical_report_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    test_name TEXT NOT NULL,
+    value_raw TEXT,
+    value_num REAL,
+    unit TEXT,
+    ref_low REAL,
+    ref_high REAL,
+    ref_text TEXT,
+    comparison_status TEXT NOT NULL,
+    alert_level TEXT NOT NULL,
+    direction TEXT,
+    needs_verification INTEGER NOT NULL DEFAULT 0,
+    guidance_json TEXT,
+    FOREIGN KEY (report_id) REFERENCES medical_reports (id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_medicines_name ON medicines (name);
 CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name);
 CREATE INDEX IF NOT EXISTS idx_medicines_category ON medicines (category);
 CREATE INDEX IF NOT EXISTS idx_prescriptions_user ON uploaded_prescriptions (user_id, uploaded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_activity_user ON user_activity (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reports_user ON medical_reports (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_report_results_report ON medical_report_results (report_id);
 """
 
 # Safe additive columns for existing SQLite databases created before expansion
@@ -83,15 +123,37 @@ MEDICINE_EXTRA_COLUMNS = [
 ]
 
 
-def _ensure_medicine_columns(conn: sqlite3.Connection) -> None:
-    """Safely add new clinical columns to existing medicines tables if missing."""
-    existing = {
-        row["name"]
-        for row in conn.execute("PRAGMA table_info(medicines)").fetchall()
-    }
-    for col_name, col_def in MEDICINE_EXTRA_COLUMNS:
+# Safe additive columns for medical_reports created before automated upload support
+REPORT_EXTRA_COLUMNS = [
+    ("original_filename", "TEXT"),
+    ("stored_filename", "TEXT"),
+    ("file_path", "TEXT"),
+    ("mime_type", "TEXT"),
+    ("file_size_bytes", "INTEGER"),
+    ("extraction_method", "TEXT"),
+    ("extraction_status", "TEXT"),
+    ("extraction_message", "TEXT"),
+    ("raw_extracted_text", "TEXT"),
+]
+
+REPORT_RESULT_EXTRA_COLUMNS = [
+    ("confidence", "TEXT NOT NULL DEFAULT 'medium'"),
+    ("lab_flag", "TEXT"),
+]
+
+
+def _ensure_table_columns(conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for col_name, col_def in columns:
         if col_name not in existing:
-            conn.execute(f"ALTER TABLE medicines ADD COLUMN {col_name} {col_def}")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+
+def _ensure_medicine_columns(conn: sqlite3.Connection) -> None:
+    """Safely add new columns to existing SQLite tables if missing."""
+    _ensure_table_columns(conn, "medicines", MEDICINE_EXTRA_COLUMNS)
+    _ensure_table_columns(conn, "medical_reports", REPORT_EXTRA_COLUMNS)
+    _ensure_table_columns(conn, "medical_report_results", REPORT_RESULT_EXTRA_COLUMNS)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name)"
     )

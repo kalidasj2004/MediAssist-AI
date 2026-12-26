@@ -12,6 +12,7 @@ from app.routes.dashboard import dashboard_bp
 from app.routes.health import health_bp
 from app.routes.medicines import medicines_bp
 from app.routes.prescriptions import prescriptions_bp
+from app.routes.reports import reports_bp
 
 
 def create_app(config_class=Config) -> Flask:
@@ -39,6 +40,7 @@ def create_app(config_class=Config) -> Flask:
     app.register_blueprint(auth_bp)
     app.register_blueprint(medicines_bp)
     app.register_blueprint(prescriptions_bp)
+    app.register_blueprint(reports_bp)
     app.register_blueprint(dashboard_bp)
 
     # Clean JSON error handlers (no confusing HTML stack traces for API clients)

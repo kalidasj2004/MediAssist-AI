@@ -20,6 +20,10 @@ def summary():
         "SELECT COUNT(*) AS count FROM uploaded_prescriptions WHERE user_id = ?",
         (user_id,),
     ).fetchone()["count"]
+    report_count = db.execute(
+        "SELECT COUNT(*) AS count FROM medical_reports WHERE user_id = ?",
+        (user_id,),
+    ).fetchone()["count"]
     activity_count = db.execute(
         "SELECT COUNT(*) AS count FROM user_activity WHERE user_id = ?",
         (user_id,),
@@ -51,6 +55,8 @@ def summary():
             "stats": {
                 "medicines_indexed": med_count,
                 "prescriptions_uploaded": rx_count,
+                "reports_analyzed": report_count,
+                "saved_records": rx_count + report_count,
                 "activities_recorded": activity_count,
             },
             "ocr": get_ocr_capabilities(),
