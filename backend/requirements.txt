@@ -4,3 +4,10 @@ python-dotenv==1.2.5
 Pillow==13.0.0
 pypdf==7.4.2
 reportlab==5.2.0
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+RapidFuzz==4.0.1
+torch==2.16.0
+transformers==5.27.1
+sentencepiece==0.2.3
+protobuf==7.37.1

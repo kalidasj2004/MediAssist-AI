@@ -20,6 +20,12 @@ import {
 import Layout from "../components/Layout.jsx";
 import DisclaimerBanner from "../components/DisclaimerBanner.jsx";
 import LoadingSpinner from "../components/LoadingSpinner.jsx";
+import {
+  AiReportSummaryCard,
+  CategoryAccordion,
+  RelationshipsPanel,
+  ReportComparisonPanel,
+} from "../components/report/ReportIntelligencePanels.jsx";
 import { api } from "../services/api.js";
 
 const ACCEPTED_EXT = ["pdf", "jpg", "jpeg", "png"];
@@ -78,7 +84,7 @@ function getAlertVisual(alertLevel) {
       };
     case "critical":
       return {
-        label: "POTENTIALLY CRITICAL",
+        label: "CRITICAL – REQUIRES ATTENTION",
         icon: AlertOctagon,
         badge: "bg-red-50 text-red-700 ring-red-300",
         border: "border-red-300",
@@ -86,9 +92,19 @@ function getAlertVisual(alertLevel) {
         iconColor: "text-red-600",
         marker: "bg-red-600",
       };
+    case "no_range":
+      return {
+        label: "REFERENCE RANGE UNAVAILABLE",
+        icon: Info,
+        badge: "bg-[#EDF5FC] text-[#087fb9] ring-[#c4e0f2]",
+        border: "border-[#c4e0f2]",
+        bg: "bg-[#F4F8FB]",
+        iconColor: "text-[#087fb9]",
+        marker: "bg-[#087fb9]",
+      };
     default:
       return {
-        label: "UNABLE TO DETERMINE",
+        label: "NEEDS REVIEW",
         icon: HelpCircle,
         badge: "bg-slate-100 text-[#4a5a70] ring-slate-300",
         border: "border-slate-200",
@@ -713,6 +729,13 @@ export default function MedicalReportsPage() {
               </div>
             )}
 
+            {/* 6b. AI Medical Report Summary, Related Parameter Insights & Category Grouping */}
+            <AiReportSummaryCard aiSummary={activeReport.ai_summary} />
+
+            <RelationshipsPanel relationships={activeReport.relationships} />
+
+            <CategoryAccordion categories={activeReport.categories} />
+
             {/* 7. Detailed Extracted Results + Safe Explanations + Optional Correction */}
             {activeReport.results?.length > 0 && (
               <section className="space-y-3">
@@ -760,17 +783,35 @@ export default function MedicalReportsPage() {
                               )}
                             </div>
 
-                            <p className="mt-1 text-sm text-[#334155]">
-                              Extracted value:{" "}
-                              <strong className="text-[#172b45]">
-                                {item.value_raw} {item.unit}
-                              </strong>{" "}
-                              <span className="text-[#718096]">
-                                · Reference range: {item.ref_text}
-                                {item.ref_text !== "Not supplied" && item.unit
-                                  ? ` ${item.unit}`
-                                  : ""}
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-[#334155]">
+                              <span>
+                                Extracted value:{" "}
+                                <strong className="text-[#172b45]">
+                                  {item.value_raw} {item.unit}
+                                </strong>
                               </span>
+                              <span className="text-[#718096]">
+                                · Reference range:{" "}
+                                {item.ref_text &&
+                                !["not supplied", "reference range not supplied", "reference range unavailable"].includes(
+                                  item.ref_text.toLowerCase()
+                                )
+                                  ? `${item.ref_text}${item.unit ? ` ${item.unit}` : ""}`
+                                  : "Reference range unavailable"}
+                              </span>
+                              {item.ref_source === "reference_database" && (
+                                <span
+                                  title={item.ref_source_detail || "Local medical reference database"}
+                                  className="rounded-full bg-[#E8F7F4] px-2 py-0.5 text-[10px] font-semibold text-[#115E59] ring-1 ring-[#0D9488]/20"
+                                >
+                                  Medical Reference Database
+                                </span>
+                              )}
+                              {item.ref_source === "uploaded_report" && (
+                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-[#64748b]">
+                                  Uploaded Report
+                                </span>
+                              )}
                             </p>
                             {g.normal_message && (
                               <p className="mt-1 text-xs font-medium text-emerald-700">
@@ -944,6 +985,9 @@ export default function MedicalReportsPage() {
             )}
           </div>
         )}
+
+        {/* Report Comparison & Health Trends */}
+        <ReportComparisonPanel reports={savedReports} currentReportId={activeReport?.id} />
 
         {/* Saved Medical Reports History */}
         <section className="surface overflow-hidden">

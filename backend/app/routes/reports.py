@@ -19,6 +19,13 @@ from app.services.report_extractor import (
     extract_report_metadata,
     validate_and_save_report,
 )
+from app.services.report_intelligence import (
+    analyze_test_relationships,
+    build_ai_report_summary,
+    categorize_lab_test,
+    compare_reports,
+    group_results_by_category,
+)
 from app.utils.auth_decorators import login_required
 
 reports_bp = Blueprint("reports", __name__, url_prefix="/api/reports")
@@ -74,6 +81,8 @@ def _serialize_result_row(row) -> dict:
         "needs_verification": bool(row["needs_verification"]),
         "confidence": row["confidence"] or "medium",
         "lab_flag": row["lab_flag"],
+        "ref_source": guidance.get("ref_source", "uploaded_report" if (row["ref_low"] is not None or row["ref_high"] is not None) else "unavailable"),
+        "ref_source_detail": guidance.get("ref_source_detail", ""),
         "guidance": guidance,
     }
 
@@ -121,12 +130,80 @@ def _load_full_report(db, report_id: int, user_id: int) -> dict | None:
         (report_id,),
     ).fetchall()
     serialized_results = [_serialize_result_row(r) for r in result_rows]
+    # Apply fallback reference ranges live for previously saved rows missing a range
+    ctx = {
+        "patient_age": report_row["patient_age"],
+        "patient_sex": report_row["patient_sex"],
+        "fasting_status": report_row["fasting_status"],
+    }
+    for i, item in enumerate(serialized_results):
+        ref_clean = (item.get("ref_text") or "").strip().lower()
+        is_missing = ref_clean in ("", "not supplied", "reference range not supplied", "reference range unavailable", "n/a", "none", "-", "—")
+        if item.get("value_num") is not None and is_missing and item.get("ref_low") is None and item.get("ref_high") is None:
+            re_eval = evaluate_lab_result(
+                {
+                    "test_name": item["test_name"],
+                    "value_raw": item["value_raw"],
+                    "unit": item["unit"],
+                    "ref_text": "",
+                },
+                ctx,
+            )
+            serialized_results[i] = {
+                **item,
+                "ref_low": re_eval["ref_low"],
+                "ref_high": re_eval["ref_high"],
+                "ref_text": re_eval["ref_text"] if re_eval["ref_source"] == "reference_database" else "Reference range unavailable",
+                "ref_source": re_eval["ref_source"],
+                "ref_source_detail": re_eval["guidance"].get("ref_source_detail", ""),
+                "comparison_status": re_eval["comparison_status"],
+                "alert_level": re_eval["alert_level"],
+                "direction": re_eval["direction"],
+                "needs_verification": re_eval["needs_verification"],
+                "guidance": re_eval["guidance"],
+            }
+            item = serialized_results[i]
+        ckey, ctitle = categorize_lab_test(item["test_name"])
+        item["category_key"] = ckey
+        item["category_title"] = ctitle
+
+    categories = group_results_by_category(serialized_results)
+    relationships = analyze_test_relationships(categories)
     payload = _serialize_report_row(report_row)
-    payload["summary"]["important_findings"] = _build_important_findings(
-        serialized_results
-    )
+    payload["summary"]["normal_count"] = sum(1 for r in serialized_results if r["comparison_status"] in ("within_range", "normal"))
+    payload["summary"]["above_count"] = sum(1 for r in serialized_results if r["comparison_status"] == "above_range")
+    payload["summary"]["below_count"] = sum(1 for r in serialized_results if r["comparison_status"] == "below_range")
+    payload["summary"]["critical_count"] = sum(1 for r in serialized_results if r["alert_level"] == "critical")
+    payload["summary"]["range_unavailable_count"] = sum(1 for r in serialized_results if r["comparison_status"] == "reference_range_unavailable")
+    payload["summary"]["verification_count"] = sum(1 for r in serialized_results if r["comparison_status"] == "unable_to_determine")
+    payload["summary"]["important_findings"] = _build_important_findings(serialized_results)
     payload["results"] = serialized_results
+    payload["categories"] = categories
+    payload["relationships"] = relationships
+    payload["ai_summary"] = build_ai_report_summary(
+        payload, serialized_results, categories, relationships
+    )
     return payload
+
+
+@reports_bp.route("/compare", methods=["GET"])
+@login_required
+def compare_user_reports():
+    """Compare two medical reports belonging to the logged-in user (strict unit match)."""
+    prev_id = request.args.get("previous_id", type=int)
+    curr_id = request.args.get("current_id", type=int)
+    if not prev_id or not curr_id:
+        return jsonify({"error": "Provide both previous_id and current_id."}), 400
+    if prev_id == curr_id:
+        return jsonify({"error": "Select two different reports to compare."}), 400
+
+    db = get_db()
+    prev_rep = _load_full_report(db, prev_id, session["user_id"])
+    curr_rep = _load_full_report(db, curr_id, session["user_id"])
+    if prev_rep is None or curr_rep is None:
+        return jsonify({"error": "One or both reports were not found."}), 404
+
+    return jsonify(compare_reports(prev_rep, curr_rep))
 
 
 @reports_bp.route("", methods=["GET"])

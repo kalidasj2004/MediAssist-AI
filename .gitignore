@@ -29,3 +29,7 @@ Thumbs.db
 
 # Unrelated practice project
 atelier-authentication/
+
+# Large ML model checkpoints and extracted training datasets
+backend/models/
+backend/training/data/

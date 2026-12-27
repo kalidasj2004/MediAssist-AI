@@ -135,6 +135,8 @@ def _run_tesseract(image_path: str) -> dict:
             [tesseract_path, str(preprocessed_path), "stdout", "--psm", "6"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )
@@ -251,7 +253,7 @@ _LAB_LINE_RE = re.compile(
     r"^(?P<name>[A-Za-z][A-Za-z0-9\s\(\)/\-+\.,]{1,52}?)"
     r"(?:\s{2,}|\t+|\s*[:=]\s*|\s+(?=[+-]?\d))"
     r"(?P<val>(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?)|(?:[<>]=?\s*\d+(?:\.\d+)?)|(?:\d+\.?[A-Za-z\?]+[^\s]*))"
-    r"(?:\s+(?P<unit>(?:mg/dL|g/dL|mmol/L|mEq/L|uIU/mL|µIU/mL|μIU/mL|mIU/L|U/L|IU/L|ng/mL|pg/mL|nmol/L|%|/cumm|/uL|/µL|cells/uL|cells/cumm|/mm3|lakhs/uL|mg/L|mcg/dL|ug/dL)))?"
+    r"(?:\s+(?P<unit>(?:[xX×]\s*10[\^4]?\d?\s*/\s*[pµμu]?[lL]|10[\^4]?\d?\s*/\s*[pµμu]?[lL]|mg/dL|g/dL|gm/dL|g%|mmol/L|mEq/L|uIU/mL|µIU/mL|μIU/mL|mIU/L|U/L|IU/L|ng/mL|pg/mL|nmol/L|%|mill/cumm|million/cumm|mill/uL|fl|fL|pg|mm/hr|/cumm|/uL|/µL|/pL|cells/uL|cells/cumm|/mm3|lakhs/uL|mg/L|mcg/dL|ug/dL)))?"
     r"(?:\s*[\(\[]?\s*(?:ref(?:erence)?(?:\s*range)?\s*[:\-]?\s*)?(?P<ref>(?:<=|>=|<|>|≤|≥)?\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*\d+(?:,\d{3})*(?:\.\d+)?)?)\s*[\)\]]?)?"
     r"(?:\s+(?P<flag>H|L|HIGH|LOW|CRITICAL|ABN|ABNORMAL))?\s*$",
     re.IGNORECASE,
@@ -330,7 +332,7 @@ def extract_lab_rows_from_text(raw_text: str) -> list[dict]:
         if _SKIP_LINE_RE.match(line):
             continue
         # Skip obvious metadata lines like "Age: 34" or "Date: 21/12/2026"
-        if re.match(r"^(age|sex|gender|date|lab\s*name|report\s*date|fasting|sample)\b", line, re.I):
+        if re.match(r"^(age|sex|gender|date|lab\s*name|report\s*date|fasting\s*:|fasting\s+status|sample)\b", line, re.I):
             continue
 
         m = _LAB_LINE_RE.match(line)

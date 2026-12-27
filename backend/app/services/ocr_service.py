@@ -65,6 +65,8 @@ def extract_text_local(image_path: str) -> dict:
             [tesseract_path, str(image_path), "stdout", "--psm", "6"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20,
             check=False,
         )

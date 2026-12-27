@@ -6,7 +6,8 @@ import RegisterPage from "./pages/RegisterPage.jsx";
 import DashboardPage from "./pages/DashboardPage.jsx";
 import MedicinesPage from "./pages/MedicinesPage.jsx";
 import MedicineDetailPage from "./pages/MedicineDetailPage.jsx";
-import PrescriptionUploadPage from "./pages/PrescriptionUploadPage.jsx";
+import DigitalPrescriptionPage from "./pages/DigitalPrescriptionPage.jsx";
+import HandwrittenPrescriptionPage from "./pages/HandwrittenPrescriptionPage.jsx";
 import MedicalReportsPage from "./pages/MedicalReportsPage.jsx";
 import ProfilePage from "./pages/ProfilePage.jsx";
 import PlannedModulePage from "./pages/PlannedModulePage.jsx";
@@ -45,9 +46,21 @@ export default function App() {
           />
           <Route
             path="/prescriptions"
+            element={<Navigate to="/prescriptions/digital" replace />}
+          />
+          <Route
+            path="/prescriptions/digital"
             element={
               <ProtectedRoute>
-                <PrescriptionUploadPage />
+                <DigitalPrescriptionPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/prescriptions/handwritten"
+            element={
+              <ProtectedRoute>
+                <HandwrittenPrescriptionPage />
               </ProtectedRoute>
             }
           />

@@ -103,10 +103,31 @@ CREATE TABLE IF NOT EXISTS medical_report_results (
     FOREIGN KEY (report_id) REFERENCES medical_reports (id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS prescription_medicines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    prescription_id INTEGER NOT NULL,
+    medicine_name TEXT NOT NULL,
+    raw_text TEXT NOT NULL DEFAULT '',
+    strength TEXT NOT NULL DEFAULT '',
+    dosage TEXT NOT NULL DEFAULT '',
+    frequency TEXT NOT NULL DEFAULT '',
+    duration TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT '',
+    matched_medicine_id INTEGER,
+    matched_medicine_name TEXT,
+    suggestions_json TEXT,
+    confidence_score REAL,
+    confidence_label TEXT NOT NULL DEFAULT 'uncertain',
+    verified INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (prescription_id) REFERENCES uploaded_prescriptions (id) ON DELETE CASCADE,
+    FOREIGN KEY (matched_medicine_id) REFERENCES medicines (id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_medicines_name ON medicines (name);
 CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name);
 CREATE INDEX IF NOT EXISTS idx_medicines_category ON medicines (category);
 CREATE INDEX IF NOT EXISTS idx_prescriptions_user ON uploaded_prescriptions (user_id, uploaded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rx_meds_rx ON prescription_medicines (prescription_id);
 CREATE INDEX IF NOT EXISTS idx_activity_user ON user_activity (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_reports_user ON medical_reports (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_report_results_report ON medical_report_results (report_id);
@@ -141,6 +162,26 @@ REPORT_RESULT_EXTRA_COLUMNS = [
     ("lab_flag", "TEXT"),
 ]
 
+PRESCRIPTION_EXTRA_COLUMNS = [
+    ("prescription_type", "TEXT NOT NULL DEFAULT 'digital'"),
+    ("prescription_date", "TEXT"),
+    ("doctor_name", "TEXT"),
+    ("patient_name", "TEXT"),
+    ("extraction_method", "TEXT"),
+    ("detected_type", "TEXT"),
+    ("detected_type_reason", "TEXT"),
+    ("preprocessed_filename", "TEXT"),
+    ("preprocessed_path", "TEXT"),
+    ("avg_confidence", "REAL"),
+]
+
+PRESCRIPTION_MED_EXTRA_COLUMNS = [
+    ("raw_text", "TEXT NOT NULL DEFAULT ''"),
+    ("suggestions_json", "TEXT"),
+    ("confidence_score", "REAL"),
+    ("confidence_label", "TEXT NOT NULL DEFAULT 'uncertain'"),
+]
+
 
 def _ensure_table_columns(conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
     existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -154,6 +195,8 @@ def _ensure_medicine_columns(conn: sqlite3.Connection) -> None:
     _ensure_table_columns(conn, "medicines", MEDICINE_EXTRA_COLUMNS)
     _ensure_table_columns(conn, "medical_reports", REPORT_EXTRA_COLUMNS)
     _ensure_table_columns(conn, "medical_report_results", REPORT_RESULT_EXTRA_COLUMNS)
+    _ensure_table_columns(conn, "uploaded_prescriptions", PRESCRIPTION_EXTRA_COLUMNS)
+    _ensure_table_columns(conn, "prescription_medicines", PRESCRIPTION_MED_EXTRA_COLUMNS)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name)"
     )

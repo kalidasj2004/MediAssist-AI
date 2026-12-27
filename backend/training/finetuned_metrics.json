@@ -1,0 +1,72 @@
+{
+  "model_path": "d:\\MCA FILES\\S4\\MAIN PROJECT\\backend\\models\\trocr-rx-finetuned",
+  "split_file": "test.csv",
+  "samples_evaluated": 80,
+  "device": "cpu",
+  "cer": 0.2312,
+  "wer": 0.3951,
+  "exact_match_accuracy": 0.6,
+  "elapsed_sec": 36.1,
+  "sample_predictions": [
+    {
+      "ref": "Aceta",
+      "pred": "aceta",
+      "match": true
+    },
+    {
+      "ref": "Aceta",
+      "pred": "aceta",
+      "match": true
+    },
+    {
+      "ref": "Ace",
+      "pred": "ace",
+      "match": true
+    },
+    {
+      "ref": "Alatrol",
+      "pred": "bacl",
+      "match": false
+    },
+    {
+      "ref": "Amodis",
+      "pred": "amoli",
+      "match": false
+    },
+    {
+      "ref": "Atrizin",
+      "pred": "atrizin",
+      "match": true
+    },
+    {
+      "ref": "Axodin",
+      "pred": "axodin",
+      "match": true
+    },
+    {
+      "ref": "Azithrocin",
+      "pred": "azithrocin",
+      "match": true
+    },
+    {
+      "ref": "Azyth",
+      "pred": "azyth",
+      "match": true
+    },
+    {
+      "ref": "Az",
+      "pred": "az",
+      "match": true
+    },
+    {
+      "ref": "Bacaid",
+      "pred": "bacaid",
+      "match": true
+    },
+    {
+      "ref": "Backtone",
+      "pred": "backton",
+      "match": false
+    }
+  ]
+}

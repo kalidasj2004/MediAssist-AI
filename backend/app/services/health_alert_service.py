@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+from app.services.reference_ranges_db import lookup_fallback_reference_range
+
 EDUCATIONAL_NOTE = (
     "Educational guidance only — not a diagnosis or treatment plan. "
     "Always discuss laboratory results with a qualified doctor who knows your "
@@ -704,12 +706,79 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
         else "Comparison based strictly on the reference range supplied in your laboratory report."
     )
 
-    # Case 1: Value or reference range is missing or unparseable -> NEVER assume normal!
+    # Priority 1 vs Priority 2: Reference range source tracking
+    ref_clean = (ref_text or "").strip()
+    is_missing_range = ref_clean == "" or ref_clean.lower() in ("not supplied", "reference range not supplied", "n/a", "none", "-", "—")
+    ref_source = "uploaded_report"
+    ref_source_detail = "Extracted from your uploaded laboratory report."
+
+    if value_num is not None and is_missing_range and ref_low is None and ref_high is None:
+        fallback = lookup_fallback_reference_range(
+            test_name=test_name,
+            unit=unit,
+            patient_age=context.get("patient_age"),
+            patient_sex=context.get("patient_sex"),
+        )
+        if fallback is not None:
+            ref_low = fallback["ref_low"]
+            ref_high = fallback["ref_high"]
+            ref_text = fallback["ref_text"]
+            ref_source = "reference_database"
+            ref_source_detail = f"Medical reference database ({fallback['source']}). {fallback['notes']}"
+            source_note = ref_source_detail
+            context_notes.append(
+                "Note: This reference range came from MediAssist AI's local medical reference database because the original report did not supply one. Confirm with your lab."
+            )
+            is_missing_range = False
+        else:
+            return {
+                "test_name": test_name or "Unnamed Test",
+                "value_raw": value_raw or "—",
+                "value_num": value_num,
+                "unit": unit,
+                "ref_low": None,
+                "ref_high": None,
+                "ref_text": "Reference range not supplied",
+                "ref_source": "unavailable",
+                "comparison_status": "reference_range_unavailable",
+                "alert_level": "no_range",
+                "direction": None,
+                "needs_verification": False,
+                "guidance": {
+                    "normal_message": None,
+                    "ref_source": "unavailable",
+                    "ref_source_detail": "No applicable reference range was found on the report or in the local database.",
+                    "what_happened": (
+                        f"{test_name} ({value_raw} {unit}) was read cleanly, but no applicable reference range "
+                        "was available."
+                    ),
+                    "what_it_means": (
+                        profile["what_it_measures"]
+                        if profile
+                        else "This value was extracted cleanly, but cannot be classified without an applicable reference range."
+                    ),
+                    "possible_reasons": [
+                        "The laboratory report did not print a reference range for this specific parameter.",
+                        "Reference ranges depend on laboratory method, age, sex, and unit.",
+                    ],
+                    "what_you_can_do": [
+                        "Do not assume a missing reference range means the result is normal.",
+                        "Ask your doctor or the laboratory for the applicable reference range.",
+                    ],
+                    "when_to_seek_help": "Discuss this result with your doctor alongside the rest of your report.",
+                    "context_notes": context_notes,
+                    "educational_note": EDUCATIONAL_NOTE,
+                    "source_note": source_note,
+                },
+            }
+
+    # Case 1B: Unreadable value OR malformed reference range (e.g. 23.0-17.0) -> Needs Review
     if value_num is None or (ref_low is None and ref_high is None):
+        ref_source = "uploaded_report_malformed" if value_num is not None else "unavailable"
         reason = (
             "The result value is missing or could not be read reliably as a number."
             if value_num is None
-            else "No usable reference range was supplied in the report for this test."
+            else f"The supplied reference range ('{ref_clean}') appears malformed or invalid (e.g. lower limit greater than upper limit). Please check the original report."
         )
         return {
             "test_name": test_name or "Unnamed Test",
@@ -719,27 +788,30 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
             "ref_low": ref_low,
             "ref_high": ref_high,
             "ref_text": ref_text or "Not supplied",
+            "ref_source": ref_source,
             "comparison_status": "unable_to_determine",
             "alert_level": "verification",
             "direction": None,
             "needs_verification": True,
             "guidance": {
                 "normal_message": None,
-                "what_happened": f"Unable to determine — {reason}",
+                "ref_source": ref_source,
+                "ref_source_detail": reason,
+                "what_happened": f"Needs review — {reason}",
                 "what_it_means": (
                     profile["what_it_measures"]
                     if profile
                     else "This system does not invent reference ranges or guess unclear values."
                 ),
                 "possible_reasons": [
-                    "A scanned/typed value may be incomplete, ambiguous, or non-numeric.",
+                    "A scanned value or reference range may have an OCR error (such as a swapped digit).",
                     "Laboratory reference ranges vary by lab method, age, sex, and unit.",
                 ],
                 "what_you_can_do": [
                     "Verify the exact number, unit, and printed reference range directly from the original lab report.",
-                    "Ask your doctor or the laboratory to clarify if the printed range is missing.",
+                    "Use Edit to correct only the malformed field.",
                 ],
-                "when_to_seek_help": "Routine review with your doctor or pharmacist — do not assume an unverified result is normal.",
+                "when_to_seek_help": "Review with your doctor or pharmacist — do not assume an unverified result is normal.",
                 "context_notes": context_notes,
                 "educational_note": EDUCATIONAL_NOTE,
                 "source_note": source_note,
@@ -767,12 +839,15 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
             "ref_low": ref_low,
             "ref_high": ref_high,
             "ref_text": ref_text,
+            "ref_source": ref_source,
             "comparison_status": "within_range",
             "alert_level": "normal",
             "direction": None,
             "needs_verification": False,
             "guidance": {
-                "normal_message": f"Within the supplied reference range ({ref_text} {unit}).".strip(),
+                "normal_message": f"Within the reference range ({ref_text} {unit}).".strip(),
+                "ref_source": ref_source,
+                "ref_source_detail": ref_source_detail,
                 "what_happened": None,
                 "what_it_means": (
                     profile["what_it_measures"]
@@ -870,12 +945,15 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
         "ref_low": ref_low,
         "ref_high": ref_high,
         "ref_text": ref_text,
+        "ref_source": ref_source,
         "comparison_status": comparison_status,
         "alert_level": alert_level,
         "direction": direction,
         "needs_verification": False,
         "guidance": {
             "normal_message": None,
+            "ref_source": ref_source,
+            "ref_source_detail": ref_source_detail,
             "what_happened": what_happened,
             "what_it_means": (
                 profile["what_it_measures"]
@@ -899,6 +977,7 @@ def build_report_summary(results: list[dict]) -> dict:
     above = sum(1 for r in results if r["comparison_status"] == "above_range")
     below = sum(1 for r in results if r["comparison_status"] == "below_range")
     verification = sum(1 for r in results if r["comparison_status"] == "unable_to_determine")
+    range_unavailable = sum(1 for r in results if r["comparison_status"] == "reference_range_unavailable")
     critical = sum(1 for r in results if r["alert_level"] == "critical")
 
     important_findings: list[dict] = []
@@ -934,6 +1013,7 @@ def build_report_summary(results: list[dict]) -> dict:
         "above_count": above,
         "below_count": below,
         "verification_count": verification,
+        "range_unavailable_count": range_unavailable,
         "critical_count": critical,
         "important_findings": important_findings,
     }

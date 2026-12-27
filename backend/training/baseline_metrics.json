@@ -1,0 +1,72 @@
+{
+  "model_path": "microsoft/trocr-small-handwritten",
+  "split_file": "test.csv",
+  "samples_evaluated": 80,
+  "device": "cpu",
+  "cer": 0.581,
+  "wer": 1.284,
+  "exact_match_accuracy": 0.1375,
+  "elapsed_sec": 27.1,
+  "sample_predictions": [
+    {
+      "ref": "Aceta",
+      "pred": "acete",
+      "match": false
+    },
+    {
+      "ref": "Aceta",
+      "pred": "acetu .",
+      "match": false
+    },
+    {
+      "ref": "Ace",
+      "pred": "ae e",
+      "match": false
+    },
+    {
+      "ref": "Alatrol",
+      "pred": "year that i",
+      "match": false
+    },
+    {
+      "ref": "Amodis",
+      "pred": "amali",
+      "match": false
+    },
+    {
+      "ref": "Atrizin",
+      "pred": "atririo .",
+      "match": false
+    },
+    {
+      "ref": "Axodin",
+      "pred": "axodin",
+      "match": true
+    },
+    {
+      "ref": "Azithrocin",
+      "pred": "azith-tocin",
+      "match": false
+    },
+    {
+      "ref": "Azyth",
+      "pred": "azyth",
+      "match": true
+    },
+    {
+      "ref": "Az",
+      "pred": "a2",
+      "match": false
+    },
+    {
+      "ref": "Bacaid",
+      "pred": "boeaid",
+      "match": false
+    },
+    {
+      "ref": "Backtone",
+      "pred": "raackton",
+      "match": false
+    }
+  ]
+}

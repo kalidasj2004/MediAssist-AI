@@ -79,16 +79,38 @@ export const api = {
   },
   getMedicineById: (id) => request(`/medicines/${id}`),
 
-  // Prescriptions
-  getPrescriptions: () => request("/prescriptions"),
+  // Prescriptions (Digital & Handwritten TrOCR)
+  getPrescriptionCapabilities: () => request("/prescriptions/capabilities"),
+  getPrescriptions: (type = "") =>
+    request(`/prescriptions${type ? `?type=${encodeURIComponent(type)}` : ""}`),
+  getPrescriptionById: (id) => request(`/prescriptions/${id}`),
   uploadPrescription: (formData) =>
-    request("/prescriptions/upload", {
+    request("/prescriptions/upload", { method: "POST", body: formData, isFormData: true }),
+  uploadDigitalPrescription: (formData) =>
+    request("/prescriptions/digital/upload", { method: "POST", body: formData, isFormData: true }),
+  uploadHandwrittenPrescription: (formData) =>
+    request("/prescriptions/handwritten/upload", { method: "POST", body: formData, isFormData: true }),
+  reparsePrescriptionText: (prescriptionId, ocrText) =>
+    request(`/prescriptions/${prescriptionId}/reparse`, {
       method: "POST",
-      body: formData,
-      isFormData: true,
+      body: { ocr_text: ocrText },
     }),
-  deletePrescription: (id) =>
-    request(`/prescriptions/${id}`, { method: "DELETE" }),
+  updatePrescriptionMedicine: (prescriptionId, medId, payload) =>
+    request(`/prescriptions/${prescriptionId}/medicines/${medId}`, {
+      method: "PATCH",
+      body: payload,
+    }),
+  addPrescriptionMedicine: (prescriptionId, payload) =>
+    request(`/prescriptions/${prescriptionId}/medicines`, {
+      method: "POST",
+      body: payload,
+    }),
+  deletePrescriptionMedicine: (prescriptionId, medId) =>
+    request(`/prescriptions/${prescriptionId}/medicines/${medId}`, {
+      method: "DELETE",
+    }),
+  getVerifiedPrescriptionMedicines: () => request("/prescriptions/verified-medicines"),
+  deletePrescription: (id) => request(`/prescriptions/${id}`, { method: "DELETE" }),
 
   // Medical Reports & Smart Health Alerts (Automated Upload Pipeline)
   getReports: () => request("/reports"),
@@ -106,4 +128,6 @@ export const api = {
     }),
   deleteReport: (id) =>
     request(`/reports/${id}`, { method: "DELETE" }),
+  compareReports: (previousId, currentId) =>
+    request(`/reports/compare?previous_id=${encodeURIComponent(previousId)}&current_id=${encodeURIComponent(currentId)}`),
 };
