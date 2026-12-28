@@ -26,6 +26,7 @@ import {
   RelationshipsPanel,
   ReportComparisonPanel,
 } from "../components/report/ReportIntelligencePanels.jsx";
+import VisualTestResultCharts, { exportInfographicPng } from "../components/report/VisualTestResultCharts.jsx";
 import { api } from "../services/api.js";
 
 const ACCEPTED_EXT = ["pdf", "jpg", "jpeg", "png"];
@@ -556,12 +557,28 @@ export default function MedicalReportsPage() {
                       View Original
                     </a>
                   )}
+                  {activeReport.results?.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportInfographicPng(
+                          activeReport.title,
+                          activeReport.report_date,
+                          activeReport.results
+                        )
+                      }
+                      className="btn-primary text-xs py-2"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download PNG Summary
+                    </button>
+                  )}
                   <a
                     href={activeReport.download_url}
-                    className="btn-primary text-xs py-2"
+                    className="btn-secondary text-xs py-2"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Download Summary
+                    Download TXT
                   </a>
                 </div>
               </div>
@@ -729,7 +746,14 @@ export default function MedicalReportsPage() {
               </div>
             )}
 
-            {/* 6b. AI Medical Report Summary, Related Parameter Insights & Category Grouping */}
+            {/* 6b. Visual Test Result Charts (3-zone horizontal bars + PNG export) */}
+            <VisualTestResultCharts
+              reportTitle={activeReport.title}
+              reportDate={activeReport.report_date}
+              results={activeReport.results}
+            />
+
+            {/* 6c. AI Medical Report Summary, Related Parameter Insights & Category Grouping */}
             <AiReportSummaryCard aiSummary={activeReport.ai_summary} />
 
             <RelationshipsPanel relationships={activeReport.relationships} />

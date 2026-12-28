@@ -19,6 +19,7 @@ from pypdf import PdfReader
 from werkzeug.utils import secure_filename
 
 from app.services.ocr_service import get_tesseract_path
+from app.services.table_ocr_extractor import extract_table_rows_from_image
 
 ALLOWED_REPORT_EXTENSIONS = {"pdf", "jpg", "jpeg", "png"}
 MAX_REPORT_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -95,22 +96,24 @@ def validate_and_save_report(file_storage, upload_root: str) -> dict:
     }
 
 
-def preprocess_image_for_ocr(image_path: str) -> Path:
+def preprocess_image_for_ocr(image_path: str, mode: str = "contrast") -> Path:
     """Apply lightweight Pillow preprocessing to improve OCR legibility on scans."""
     with Image.open(image_path) as img:
         gray = ImageOps.grayscale(img)
-        # Upscale low-resolution screenshots/photos gently
         w, h = gray.size
-        if w < 1200:
-            scale = min(2.0, 1400.0 / max(w, 1))
+        if w < 1600:
+            scale = min(2.5, 1800.0 / max(w, 1))
             gray = gray.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
-        contrasted = ImageOps.autocontrast(gray, cutoff=1)
-        sharpened = contrasted.filter(ImageFilter.SHARPEN)
+        if mode == "clean":
+            out_img = ImageOps.autocontrast(gray, cutoff=0.5)
+        else:
+            contrasted = ImageOps.autocontrast(gray, cutoff=1)
+            out_img = contrasted.filter(ImageFilter.SHARPEN)
 
         tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         tmp_path = Path(tmp.name)
         tmp.close()
-        sharpened.save(str(tmp_path), format="PNG")
+        out_img.save(str(tmp_path), format="PNG")
         return tmp_path
 
 
@@ -128,52 +131,104 @@ def _run_tesseract(image_path: str) -> dict:
             ),
         }
 
-    preprocessed_path = None
-    try:
-        preprocessed_path = preprocess_image_for_ocr(image_path)
-        result = subprocess.run(
-            [tesseract_path, str(preprocessed_path), "stdout", "--psm", "6"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError) as exc:
+    best_text = ""
+    best_row_count = -1
+    best_structured = None
+    best_unparsed: list[str] = []
+    best_columns: list[str] = []
+    last_err = None
+    for mode in ("clean", "contrast"):
+        preprocessed_path = None
+        try:
+            preprocessed_path = preprocess_image_for_ocr(image_path, mode=mode)
+            # Priority 1: Coordinate-based dynamic TSV table extraction
+            tbl = extract_table_rows_from_image(preprocessed_path, psm=6)
+            if tbl and tbl["rows"]:
+                norm_rows = []
+                for rr in tbl["rows"]:
+                    tname = _normalize_ocr_test_name(rr["test_name"])
+                    if not tname or _SKIP_LINE_RE.match(tname) or _METHODOLOGY_LINE_RE.match(tname):
+                        continue
+                    norm_rows.append(
+                        {
+                            "test_name": tname,
+                            "value_raw": rr["value_raw"],
+                            "unit": _normalize_ocr_unit(rr["unit"], tname),
+                            "ref_text": _normalize_ocr_ref(rr["ref_text"]),
+                            "lab_flag": rr["lab_flag"],
+                            "confidence": rr["confidence"],
+                            "ocr_confidence": rr["ocr_confidence"],
+                            "extraction_status": rr["extraction_status"],
+                            "raw_row_text": rr["raw_row_text"],
+                        }
+                    )
+                if len(norm_rows) > best_row_count:
+                    best_row_count = len(norm_rows)
+                    best_structured = norm_rows
+                    best_text = tbl["plain_text"]
+                    best_unparsed = tbl["unparsed_rows"]
+                    best_columns = tbl["columns_detected"]
+                continue
+
+            # Priority 2: Plain-text fallback ONLY when NO coordinate-based table was found
+            if best_structured is not None:
+                continue
+            result = subprocess.run(
+                [tesseract_path, str(preprocessed_path), "stdout", "--psm", "6"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                check=False,
+            )
+            if result.returncode == 0:
+                txt = (result.stdout or "").strip()
+                row_cnt = len(extract_lab_rows_from_text(txt))
+                if row_cnt > best_row_count or (row_cnt == best_row_count and len(txt) > len(best_text)):
+                    best_row_count = row_cnt
+                    best_text = txt
+                    best_structured = None
+            else:
+                last_err = (result.stderr or "").strip() or "OCR error"
+        except (subprocess.SubprocessError, OSError) as exc:
+            last_err = str(exc)
+        finally:
+            if preprocessed_path is not None:
+                preprocessed_path.unlink(missing_ok=True)
+
+    if not best_text and last_err:
         return {
             "extraction_method": "ocr_image",
             "extraction_status": "failed",
             "raw_text": "",
-            "message": f"Image OCR processing failed: {exc}",
-        }
-    finally:
-        if preprocessed_path is not None:
-            preprocessed_path.unlink(missing_ok=True)
-
-    if result.returncode != 0:
-        err = (result.stderr or "").strip() or "OCR error"
-        return {
-            "extraction_method": "ocr_image",
-            "extraction_status": "failed",
-            "raw_text": "",
-            "message": f"OCR could not read this document: {err}",
+            "message": f"OCR could not read this document: {last_err}",
         }
 
-    text = (result.stdout or "").strip()
-    if len(text) < 10:
+    if len(best_text) < 10:
         return {
             "extraction_method": "ocr_image",
             "extraction_status": "no_text_found",
-            "raw_text": text,
+            "raw_text": best_text,
             "message": "OCR finished, but very little readable text was detected. The scan quality may be too low.",
         }
 
+    method_note = (
+        f"coordinate-based table extraction ({', '.join(best_columns)})"
+        if best_structured is not None
+        else "dual-variant local OCR"
+    )
     return {
-        "extraction_method": "ocr_image",
+        "extraction_method": "ocr_image_table" if best_structured is not None else "ocr_image",
         "extraction_status": "extracted",
-        "raw_text": text,
-        "message": "Text extracted from the uploaded image using preprocessed local OCR. Please review any uncertain values.",
+        "raw_text": best_text,
+        "structured_rows": best_structured,
+        "columns_detected": best_columns,
+        "unparsed_rows": best_unparsed,
+        "message": (
+            f"Extracted {best_row_count} test row(s) via {method_note}. "
+            "Please review any uncertain values."
+        ),
     }
 
 
@@ -244,20 +299,179 @@ _SKIP_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Common lab test line patterns:
-# 1. "Haemoglobin   10.1   g/dL   12.0 - 15.5   L"
-# 2. "Fasting Blood Sugar: 148 mg/dL (70 - 100) High"
-# 3. "Total Cholesterol: 238 mg/dL < 200"
-# 4. "Vitamin D (25-OH): 18 ng/mL"
+# Common OCR unit normalization (preserves clinical meaning across Tesseract quirks)
+_UNIT_TOKEN_RE = (
+    r"(?:"
+    r"[xX×]?\s*10[\^\*°%³⁶⁹⁴46937]*\s*/?\s*[pµμu][lL]"
+    r"|million[^0-9\s]{0,3}c[oe]?mm"
+    r"|mill[\s'/]*cumm"
+    r"|mill/uL"
+    r"|['‘`’/]*[ce][oe]?mm"
+    r"|/mm3|/cumm|/uL|/µL|/pL|cells/uL|cells/cumm|lakhs/uL"
+    r"|g[f/]?d[lL]|gm[f/]?d[lL]|g%"
+    r"|mg/dL|mmol/L|mEq/L|uIU/mL|µIU/mL|μIU/mL|mIU/L|U/L|IU/L|ng/mL|pg/mL|nmol/L|mg/L|mcg/dL|ug/dL"
+    r"|%|Se|f[lL]|p[gG]|mm/hr"
+    r")"
+)
+
 _LAB_LINE_RE = re.compile(
-    r"^(?P<name>[A-Za-z][A-Za-z0-9\s\(\)/\-+\.,]{1,52}?)"
+    r"^(?P<name>[A-Za-z'‘`][A-Za-z0-9\s\(\)/\-+\.,%]{1,56}?)"
     r"(?:\s{2,}|\t+|\s*[:=]\s*|\s+(?=[+-]?\d))"
-    r"(?P<val>(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?)|(?:[<>]=?\s*\d+(?:\.\d+)?)|(?:\d+\.?[A-Za-z\?]+[^\s]*))"
-    r"(?:\s+(?P<unit>(?:[xX×]\s*10[\^4]?\d?\s*/\s*[pµμu]?[lL]|10[\^4]?\d?\s*/\s*[pµμu]?[lL]|mg/dL|g/dL|gm/dL|g%|mmol/L|mEq/L|uIU/mL|µIU/mL|μIU/mL|mIU/L|U/L|IU/L|ng/mL|pg/mL|nmol/L|%|mill/cumm|million/cumm|mill/uL|fl|fL|pg|mm/hr|/cumm|/uL|/µL|/pL|cells/uL|cells/cumm|/mm3|lakhs/uL|mg/L|mcg/dL|ug/dL)))?"
-    r"(?:\s*[\(\[]?\s*(?:ref(?:erence)?(?:\s*range)?\s*[:\-]?\s*)?(?P<ref>(?:<=|>=|<|>|≤|≥)?\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*\d+(?:,\d{3})*(?:\.\d+)?)?)\s*[\)\]]?)?"
+    r"(?P<val>(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?)|(?:[<>]=?\s*\d+(?:\.\d+)?))"
+    rf"(?:\s+(?P<unit>{_UNIT_TOKEN_RE}))?"
+    r"(?:\s*[\(\[]?\s*(?:ref(?:erence)?(?:\s*range)?\s*[:\-]?\s*)?(?P<ref>(?:<=|>=|<|>|≤|≥)?\s*[oO\d]+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*[oO\d]+(?:,\d{3})*(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)?)\s*[\)\]]?)?"
     r"(?:\s+(?P<flag>H|L|HIGH|LOW|CRITICAL|ABN|ABNORMAL))?\s*$",
     re.IGNORECASE,
 )
+
+# Standalone value-unit-ref line (for multi-line layouts like Urea -> Method: ... -> 27.6 mg/dL 16.6 - 48.5)
+_VALUE_ONLY_LINE_RE = re.compile(
+    r"^(?P<val>(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?)|(?:[<>]=?\s*\d+(?:\.\d+)?))"
+    rf"\s+(?P<unit>{_UNIT_TOKEN_RE})"
+    r"(?:\s+(?P<ref>(?:<=|>=|<|>|≤|≥)?\s*[oO\d]+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*[oO\d]+(?:,\d{3})*(?:\.\d+)?(?:/\d+(?:\.\d+)?)?)?))?"
+    r"(?:\s+(?P<flag>H|L|HIGH|LOW|CRITICAL|ABN|ABNORMAL))?\s*$",
+    re.IGNORECASE,
+)
+
+# Loose fallback row matcher: NEVER drop a readable (name + value + known unit) row
+# just because its trailing reference range column has OCR noise (e.g. "—-150-420", "= Male: 4.5-5.50", "$3.0-101 1", "11,").
+_LOOSE_LAB_LINE_RE = re.compile(
+    r"^(?P<name>[A-Za-z'‘`][A-Za-z0-9\s\(\)/\-+\.,%]{1,56}?)"
+    r"(?:\s{1,}|\t+|\s*[:=]\s*)"
+    r"(?P<val>[+-]?\d+(?:,\d{3})*(?:\.\d+)?)"
+    rf"\s+(?P<unit>{_UNIT_TOKEN_RE})"
+    r"(?:\s+(?P<tail>.+))?$",
+    re.IGNORECASE,
+)
+_CLEAN_TAIL_RANGE_RE = re.compile(
+    r"(?<![\$A-Za-z0-9])(\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_METHODOLOGY_LINE_RE = re.compile(
+    r"^(?:spectrophotometry|electrical\s+impedance|measured|calculated|"
+    r"flow[\s\-]?cytometry|colorimetric|automated|microscopy|whole\s+blood)\b",
+    re.IGNORECASE,
+)
+_METADATA_LINE_RE = re.compile(
+    r"(?:\blab\s*no\.?|\bphone\s*no\.?|\bmob(?:ile)?\s*no\.?|\btel\s*no\.?|"
+    r"\bregistration\s*date|\breport\s*released|\breport\s*status|"
+    r"\bsample\s*collected|\bprinted\s*on|\bpowered\s*by\s*tcpdf|"
+    r"\bend\s*of\s*report|\breferred\s*by|\bclient\s*:|"
+    r"\bmedical\s+laboratory\s+technician|\bconditions\s+of\s+reporting|"
+    r"\bresults\s+relate\s+only|\bdmlt\b|\bpage\s+\d+\s+of\s+\d+)",
+    re.IGNORECASE,
+)
+
+_SECTION_HEADING_RE = re.compile(
+    r"^(?:haematology|hematology|biochemistry|renal\s+function\s+test|"
+    r"kidney\s+function\s+test|liver\s+function\s+test|lipid\s+profile|"
+    r"thyroid\s+(?:profile|function)|complete\s+blood\s+count|"
+    r"differential\s+wbc\s+count|absolute\s+differential|rbc\s+indices|"
+    r"platelet\s+profile|urine\s+(?:analysis|routine)|serology|immunology)\b",
+    re.IGNORECASE,
+)
+
+
+def _dedupe_double_token(token: str) -> str:
+    """Fix TCPDF/FPDF fake-bold tokens rendered twice back-to-back (e.g. '7272' -> '72', 'HaemoglobinHaemoglobin' -> 'Haemoglobin')."""
+    t = token.strip()
+    if len(t) >= 4 and len(t) % 2 == 0:
+        half = len(t) // 2
+        if t[:half] == t[half:]:
+            return t[:half]
+    return t
+
+
+def _clean_tcpdf_fake_bold(line: str) -> str:
+    """Repair duplicated fake-bold phrases/numbers produced by TCPDF/FPDF generators."""
+    s = line.strip()
+    # Exact duplicated phrase before digits: "Glucose, RandomGlucose, Random 7272 mg/dL ..."
+    m = re.match(r"^([A-Za-z][A-Za-z0-9,\s\(\)\-]{2,40}?)\1\s+(.*)$", s)
+    if m:
+        s = f"{m.group(1)} {m.group(2)}"
+    # Deduplicate single tokens like "HaemoglobinHaemoglobin" or "7272" (skip years/10-digit phones)
+    parts = []
+    for tok in s.split():
+        if re.match(r"^\d{6,}$", tok):
+            parts.append(tok)
+        elif re.match(r"^\d{4}$", tok) and tok[:2] != tok[2:]:
+            parts.append(tok)
+        elif re.match(r"^(?:19|20)\d{2}$", tok):
+            parts.append(tok)
+        else:
+            parts.append(_dedupe_double_token(tok))
+    return " ".join(parts)
+
+# General OCR typo & abbreviation normalization (keeps (%) and (Abs) strictly distinct!)
+_TEST_NAME_REPLACEMENTS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"^hematrocrit$", re.I), "Hematocrit"),
+    (re.compile(r"^ha?emoglobin$", re.I), "Hemoglobin"),
+    (re.compile(r"^hb$", re.I), "Hemoglobin"),
+    (re.compile(r"^hct$", re.I), "Hematocrit"),
+    (re.compile(r"^rbc$", re.I), "RBC Count"),
+    (re.compile(r"^wbc\s+court$", re.I), "WBC Count"),
+    (re.compile(r"^total\s+count\s*\(\s*wbc\s*\).*$", re.I), "Total Count (WBC)"),
+    (re.compile(r"^tlc$", re.I), "Total Leucocyte Count"),
+    (re.compile(r"^plt$", re.I), "Platelet Count"),
+    (re.compile(r"^platelets?$", re.I), "Platelet Count"),
+    (re.compile(r"^pow$", re.I), "PDW"),
+    (re.compile(r"^r\.?\s*d\.?\s*w\.?\s*[- ]?\s*cv$", re.I), "RDW-CV"),
+    (re.compile(r"^r\.?\s*d\.?\s*w\.?\s*[- ]?\s*sd$", re.I), "RDW-SD"),
+    (re.compile(r"^r\.?\s*dw\.?$", re.I), "RDW"),
+    (re.compile(r"^p\.?\s*c\.?\s*v\.?$", re.I), "PCV"),
+    (re.compile(r"^m\.?\s*c\.?\s*v\.?$", re.I), "MCV"),
+    (re.compile(r"^m\.?\s*c\.?\s*h\.?$", re.I), "MCH"),
+    (re.compile(r"^m\.?\s*c\.?\s*h\.?\s*c\.?$", re.I), "MCHC"),
+    (re.compile(r"^neut$", re.I), "Neutrophils"),
+    (re.compile(r"^lymph$", re.I), "Lymphocytes"),
+]
+
+
+def _normalize_ocr_test_name(raw_name: str) -> str:
+    clean = re.sub(r"^['‘`\"•·]+", "", raw_name or "").strip(" :-\t.,")
+    clean = re.sub(r"\s+", " ", clean)
+    for pat, replacement in _TEST_NAME_REPLACEMENTS:
+        if pat.match(clean):
+            return replacement
+    # Clean spacing inside "RDW- CV" -> "RDW-CV"
+    clean = re.sub(r"-\s+", "-", clean)
+    return clean
+
+
+def _normalize_ocr_unit(raw_unit: str, test_name: str = "") -> str:
+    u = (raw_unit or "").strip()
+    if not u:
+        return ""
+    u_low = u.lower()
+    if re.match(r"^[x×]?\s*10[\^\*°%³⁹⁴4937]*6\s*/?\s*[pµμu]l$", u_low):
+        return "10⁶/µL"
+    if re.match(r"^[x×]?\s*10[\^\*°%³⁹⁴4937]*\s*/?\s*[pµμu]l$", u_low):
+        # Differentiate WBC/Platelet (10³/µL) vs Absolute Differential (10⁹/µL)
+        if "(abs)" in test_name.lower() or "absolute" in test_name.lower():
+            return "10⁹/µL"
+        return "10³/µL"
+    if re.match(r"^million[^0-9\s]{0,3}c[oe]?mm$", u_low) or "mill/cumm" in u_low:
+        return "million/cmm"
+    if re.match(r"^['‘`’/]*[ce][oe]?mm$", u_low):
+        return "/cmm"
+    if u_low in ("gfdl", "g/dl", "gm/dl"):
+        return "g/dL"
+    if u_low == "se":
+        return "%"
+    if u_low == "fl":
+        return "fL"
+    if u_low == "pg":
+        return "pg"
+    return u
+
+
+def _normalize_ocr_ref(raw_ref: str) -> str:
+    r = (raw_ref or "").strip()
+    if not r:
+        return ""
+    # Fix OCR letter 'o'/'O' used as zero in ranges like "o-1" -> "0-1"
+    r = re.sub(r"(?<![A-Za-z])[oO](?=\s*[\-–—.]|\d|$)", "0", r)
+    return r.strip()
 
 
 def extract_report_metadata(raw_text: str) -> dict:
@@ -286,8 +500,10 @@ def extract_report_metadata(raw_text: str) -> dict:
     if m:
         meta["report_date"] = m.group(1).strip()
 
-    # Age & Sex (common Indian lab format: "Age/Sex: 34 Y / Female" or "Age: 34 Years")
-    m_age = re.search(r"\bage\s*(?:/\s*sex)?\s*[:\-]?\s*(\d{1,3})\s*(?:y|yrs?|years?)?", raw_text, re.I)
+    # Age & Sex (supports "Age: 34 Years", "Age/Sex: 34 Y / Female", or "[ 22 Years / Male ]")
+    m_age = re.search(r"\bage\s*(?:/\s*(?:sex|gender))?\s*[:\-]?\s*(\d{1,3})\s*(?:y|yrs?|years?)?", raw_text, re.I)
+    if not m_age:
+        m_age = re.search(r"\b(\d{1,3})\s*(?:years?|yrs?)\s*/\s*(?:male|female|m|f)\b", raw_text, re.I)
     if m_age:
         age = int(m_age.group(1))
         if 0 <= age <= 120:
@@ -320,38 +536,34 @@ def _normalize_flag(flag_raw: str | None) -> str | None:
 
 
 def extract_lab_rows_from_text(raw_text: str) -> list[dict]:
-    """Automatically identify test names, values, units, ranges, lab flags & confidence."""
+    """Automatically identify test names, values, units, ranges, lab flags & confidence.
+
+    Handles:
+    - Single-line rows (CBC, Biochemistry, LFT, KFT, etc.)
+    - Multi-line rows with Method:/Sample: lines in between (e.g. Urea -> Method -> 27.6 mg/dL 16.6 - 48.5)
+    - TCPDF/FPDF fake-bold duplicate tokens (e.g. HaemoglobinHaemoglobin, 7272 -> 72)
+    - Multiple laboratory sections on the same page or across pages
+    - Filters out Lab No., Phone No., dates, signatures & footer metadata
+    """
     rows: list[dict] = []
+    seen_idx: dict[str, int] = {}
     if not raw_text:
         return rows
 
-    for raw_line in raw_text.splitlines():
-        line = re.sub(r"\s{3,}", "  ", raw_line.strip())
-        if len(line) < 4:
-            continue
-        if _SKIP_LINE_RE.match(line):
-            continue
-        # Skip obvious metadata lines like "Age: 34" or "Date: 21/12/2026"
-        if re.match(r"^(age|sex|gender|date|lab\s*name|report\s*date|fasting\s*:|fasting\s+status|sample)\b", line, re.I):
-            continue
+    pending_name: str | None = None
 
-        m = _LAB_LINE_RE.match(line)
-        if not m:
-            continue
-
-        name = m.group("name").strip(" :-\t.,")
-        val = (m.group("val") or "").strip()
-        unit = (m.group("unit") or "").strip()
-        ref = (m.group("ref") or "").strip()
-        flag = _normalize_flag(m.group("flag"))
-
-        # Guard against falsely matching phone numbers / years as tests
+    def _add_row(raw_name: str, val: str, raw_unit: str, raw_ref: str, flag: str | None) -> None:
+        name = _normalize_ocr_test_name(raw_name)
+        unit = _normalize_ocr_unit(raw_unit, name)
+        ref = _normalize_ocr_ref(raw_ref)
         if len(name) < 2 or name.isdigit():
-            continue
+            return
         if re.match(r"^\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}$", val):
-            continue
+            return
+        # Reject long phone/ID numbers with no unit and no reference range
+        if not unit and not ref and re.match(r"^\d{7,}$", val.replace(",", "")):
+            return
 
-        # Score extraction confidence honestly
         clean_num = bool(re.match(r"^[+-]?\d+(?:,\d{3})*(?:\.\d+)?$", val))
         if clean_num and unit and ref:
             confidence = "high"
@@ -360,15 +572,99 @@ def extract_lab_rows_from_text(raw_text: str) -> list[dict]:
         else:
             confidence = "low"
 
-        rows.append(
-            {
-                "test_name": name,
-                "value_raw": val,
-                "unit": unit,
-                "ref_text": ref,
-                "lab_flag": flag,
-                "confidence": confidence,
-            }
-        )
+        dedup_key = re.sub(r"\s+", " ", name.lower()).strip()
+        entry = {
+            "test_name": name,
+            "value_raw": val,
+            "unit": unit,
+            "ref_text": ref,
+            "lab_flag": flag,
+            "confidence": confidence,
+        }
+        if dedup_key in seen_idx:
+            prev_i = seen_idx[dedup_key]
+            rank = {"low": 0, "medium": 1, "high": 2}
+            if rank[confidence] > rank[rows[prev_i]["confidence"]]:
+                rows[prev_i] = entry
+        else:
+            seen_idx[dedup_key] = len(rows)
+            rows.append(entry)
+
+    for raw_line in raw_text.splitlines():
+        line = _clean_tcpdf_fake_bold(re.sub(r"\s{3,}", "  ", raw_line.strip()))
+        if len(line) < 2:
+            continue
+        if _SKIP_LINE_RE.match(line) or _SECTION_HEADING_RE.match(line) or _METHODOLOGY_LINE_RE.match(line):
+            pending_name = None
+            continue
+        # Skip metadata/footer lines (never clear pending_name on Method:/Sample: lines!)
+        if re.match(r"^(method|technique|instrument)\s*[:\-]", line, re.I):
+            continue
+        if re.match(r"^sample\s*[:\-]", line, re.I):
+            pending_name = None
+            continue
+        if _METADATA_LINE_RE.search(line):
+            pending_name = None
+            continue
+        if re.match(
+            r"^(age|sex|gender|date|lab\s*name|report\s*date|fasting\s*:|fasting\s+status|"
+            r"specimen|interpretation|associate|patient|ref\.\s*by|reg\.?\s*date|location|lacation|note\s*:|user\s*:)\b",
+            line,
+            re.I,
+        ):
+            pending_name = None
+            continue
+
+        # Multi-line completion: value + unit + ref line paired with preceding test name
+        m_val = _VALUE_ONLY_LINE_RE.match(line)
+        if m_val and pending_name:
+            _add_row(
+                pending_name,
+                (m_val.group("val") or "").strip(),
+                (m_val.group("unit") or "").strip(),
+                (m_val.group("ref") or "").strip(),
+                _normalize_flag(m_val.group("flag")),
+            )
+            pending_name = None
+            continue
+
+        # Single-line test row (strict)
+        m = _LAB_LINE_RE.match(line)
+        if m:
+            _add_row(
+                m.group("name").strip(" :-\t.,"),
+                (m.group("val") or "").strip(),
+                (m.group("unit") or "").strip(),
+                (m.group("ref") or "").strip(),
+                _normalize_flag(m.group("flag")),
+            )
+            pending_name = None
+            continue
+
+        # Single-line fallback (preserves readable Name + Value + Unit even if trailing ref text has OCR noise)
+        m_loose = _LOOSE_LAB_LINE_RE.match(line)
+        if m_loose:
+            tail = (m_loose.group("tail") or "").strip()
+            extracted_ref = ""
+            m_tr = _CLEAN_TAIL_RANGE_RE.search(tail)
+            if m_tr:
+                extracted_ref = f"{m_tr.group(1)}-{m_tr.group(2)}"
+            _add_row(
+                m_loose.group("name").strip(" :-\t.,"),
+                (m_loose.group("val") or "").strip(),
+                (m_loose.group("unit") or "").strip(),
+                extracted_ref,
+                None,
+            )
+            pending_name = None
+            continue
+
+        # Plain test name candidate (for multi-line layouts like Urea -> Method: ... -> 27.6 mg/dL 16.6 - 48.5)
+        if (
+            2 <= len(line) <= 45
+            and re.match(r"^[A-Za-z][A-Za-z0-9\s,\(\)\-/\.]+$", line)
+            and not re.search(r"\d{3,}|[:;]|report|doctor|dr\.|hospital|clinic|result|note|refer", line, re.I)
+        ):
+            pending_name = line
 
     return rows

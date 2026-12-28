@@ -1,0 +1,380 @@
+=== PAGE 1 ===
+MCA MAIN PROJECT  COMPLETE TECHNICAL DOCUMENTATION
+MediAssist AI
+An Intelligent Medical Information and
+Prescription Understanding System
+Project Type Full-Stack Web Application + Local AI / OCR
+Frontend Stack React 19, Vite 6, Tailwind CSS v4, Lucide Icons
+Backend Stack Python 3.14, Flask 3.1.3, SQLite 3
+AI & OCR Stack Fine-tuned Microsoft TrOCR, OpenCV, Tesseract OCR v5, RapidFuzz, pypdf
+Medicine Catalogue 284 verified medicines across 18 categories
+Repository https://github.com/kalidasj2004/MediAssist-AI.git
+Latest Commit 9ef47af (2026-12-27) - Complete Prescription Module (Digital + fine-tuned TrOCR Handwritten), UI redesign, and Medical Report intelligence with reference range fallback
+Document Generated 27 December 2026
+Cost Model 100% Free & Local Execution (No Paid Cloud APIs)
+Note on Accuracy & Honesty: Every folder, file, database table, metric, and module status in this document is generated
+strictly from the actual implemented source code, SQLite database, and real executed evaluation logs.
+
+=== PAGE 2 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 2MCA Main Project  |  Implementation-Verified Documentation
+1. Project Overview & Objectives
+MediAssist AI is an intelligent, privacy-first web application designed to help patients and everyday users understand
+medical prescriptions, medicine information, and laboratory reports in simple English. Unlike basic lookup websites or
+paid cloud wrappers, MediAssist AI runs its full OCR, deep-learning handwriting recognition, fuzzy pharmaceutical
+matching, and clinical reference-range evaluation locally on a standard 16 GB RAM laptop at zero cost.
+1.1 Problem Statement
+ Doctors' handwritten and printed prescriptions frequently use medical abbreviations, brand names, and compact
+dosage notations (e.g., 1-0-1, BD, TDS) that ordinary patients cannot read safely.
+ Laboratory reports present dense tables of numbers, units, and technical terminology without explaining what each
+test measures or how related parameters fit together.
+ Sending sensitive medical prescriptions and lab reports to paid third-party cloud APIs introduces privacy, cost, and
+hallucination risks.
+1.2 Core Objectives Implemented
+ Provide secure user registration, password hashing (scrypt), session-based authentication, and per-user data
+isolation.
+ Maintain a structured local catalogue of 284 commonly prescribed Indian medicines across 18 categories with
+8-section detail pages.
+ Process both Digital/Printed Prescriptions (pypdf + local Tesseract OCR v5 + layout-aware state machine) and
+Handwritten Prescriptions (OpenCV preprocessing + fine-tuned Microsoft TrOCR + RapidFuzz).
+ Analyze uploaded Medical Reports automatically with clinical categorization, related-panel insights,
+age/sex/unit-checked local reference-range fallback, AI plain-English summaries, and Previous vs. Current report
+comparison.
+ Enforce strict medical safety: never invent values, never guess unclear medicine names, and never replace
+professional medical advice.
+2. Actual Project Structure
+The Git repository currently tracks 72 project files (excluding venv, node_modules, SQLite runtime DB, uploads,
+backend/models/ weights, and backend/training/data/ images). Exact tracked layout:
+.gitignore
+README.md
+backend/.env.example
+backend/app/__init__.py
+backend/app/config.py
+backend/app/database.py
+backend/app/medicine_catalog/__init__.py
+backend/app/medicine_catalog/cat_cardio_diabetes.py
+backend/app/medicine_catalog/cat_gi_allergy_resp.py
+backend/app/medicine_catalog/cat_more_india.py
+backend/app/medicine_catalog/cat_neuro_skin_vitamins.py
+backend/app/medicine_catalog/cat_other.py
+backend/app/medicine_catalog/cat_pain_antibiotics.py
+backend/app/medicine_catalog/helpers.py
+backend/app/routes/__init__.py
+backend/app/routes/auth.py
+backend/app/routes/dashboard.py
+backend/app/routes/health.py
+backend/app/routes/medicines.py
+backend/app/routes/prescriptions.py
+backend/app/routes/reports.py
+backend/app/seed_data.py
+backend/app/services/__init__.py
+backend/app/services/file_service.py
+backend/app/services/handwriting_service.py
+backend/app/services/health_alert_service.py
+backend/app/services/ocr_service.py
+backend/app/services/prescription_classifier.py
+backend/app/services/prescription_extractor.py
+
+=== PAGE 3 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 3MCA Main Project  |  Implementation-Verified Documentation
+backend/app/services/reference_ranges_db.py
+backend/app/services/report_extractor.py
+backend/app/services/report_intelligence.py
+backend/app/utils/__init__.py
+backend/app/utils/auth_decorators.py
+backend/app/utils/validators.py
+backend/requirements.txt
+backend/run.py
+backend/training/baseline_metrics.json
+backend/training/evaluate_trocr.py
+backend/training/finetuned_metrics.json
+backend/training/prepare_dataset.py
+backend/training/train_trocr.py
+backend/uploads/.gitkeep
+frontend/.env.example
+frontend/index.html
+frontend/package-lock.json
+frontend/package.json
+frontend/src/App.jsx
+frontend/src/components/DisclaimerBanner.jsx
+frontend/src/components/Layout.jsx
+frontend/src/components/LoadingSpinner.jsx
+frontend/src/components/ModuleCard.jsx
+frontend/src/components/ProtectedRoute.jsx
+frontend/src/components/Sidebar.jsx
+frontend/src/components/prescription/RxShared.jsx
+frontend/src/components/report/ReportIntelligencePanels.jsx
+frontend/src/context/AuthContext.jsx
+frontend/src/index.css
+frontend/src/main.jsx
+frontend/src/pages/DashboardPage.jsx
+frontend/src/pages/DigitalPrescriptionPage.jsx
+frontend/src/pages/HandwrittenPrescriptionPage.jsx
+frontend/src/pages/LoginPage.jsx
+frontend/src/pages/MedicalReportsPage.jsx
+frontend/src/pages/MedicineDetailPage.jsx
+frontend/src/pages/MedicinesPage.jsx
+frontend/src/pages/PlannedModulePage.jsx
+frontend/src/pages/PrescriptionUploadPage.jsx
+frontend/src/pages/ProfilePage.jsx
+frontend/src/pages/RegisterPage.jsx
+frontend/src/services/api.js
+frontend/vite.config.js
+2.1 Key Files & Responsibilities
+File Purpose
+backend/app/__init__.py Flask app factory, CORS, session config, blueprint registration.
+backend/app/database.py SQLite schema initialization, safe additive migrations, activity logging.
+backend/app/routes/auth.py Register, login, logout, current-user session endpoints (scrypt hashing).
+backend/app/routes/medicines.py Search, category filter, autocomplete suggestions, 8-section medicine details.
+backend/app/routes/prescriptions.py Digital & handwritten uploads, re-parse, manual add/edit/delete, interaction
+check.
+backend/app/routes/reports.py Automated report upload/analysis, live ref-range fallback, report comparison API.
+backend/app/services/prescription_classifier.py Lightweight OpenCV + pypdf advisory classifier (digital vs. handwritten).
+backend/app/services/prescription_extractor.py Mojibake repair, layout-aware parser, multi-line block grouping, RapidFuzz
+matching.
+backend/app/services/handwriting_service.py EXIF fix, auto-crop, shadow norm, dual-variant CLAHE, fine-tuned TrOCR +
+Tesseract fallback.
+backend/app/services/ocr_service.py Local Tesseract OCR helper with UTF-8 decoding (fixes CP1252 mojibake).
+backend/app/services/report_extractor.py PDF/image extraction, metadata parsing, scientific-unit regex for lab rows.
+backend/app/services/health_alert_service.py 3-level Smart Health Alerts, validated critical thresholds, ref-range fallback.
+
+=== PAGE 4 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 4MCA Main Project  |  Implementation-Verified Documentation
+File Purpose
+backend/app/services/reference_ranges_db.py Structured local reference range DB across 9 clinical categories (age/sex/unit
+safe).
+backend/app/services/report_intelligence.py 10-category grouping, relationship insights, AI summary, Previous vs. Current diff.
+backend/training/*.py prepare_dataset.py, train_trocr.py, evaluate_trocr.py for real TrOCR fine-tuning.
+frontend/src/components/prescription/RxShared.jsx Shared teal SaaS UI layer for Digital & Handwritten prescription pages.
+frontend/src/components/report/ReportIntelligenceP
+anels.jsx
+AI Summary, Relationship Insights, Category Accordion & Comparison Table.
+
+=== PAGE 5 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 5MCA Main Project  |  Implementation-Verified Documentation
+3. Technology Stack & Installed Dependencies
+All libraries run locally with zero paid API keys. Chosen specifically for Windows compatibility on a 16 GB RAM
+CPU-only laptop.
+3.1 Frontend (frontend/package.json)
+Package Version Role in MediAssist AI
+lucide-react ^0.511.0 Clean, consistent medical & UI vector iconography.
+react ^19.1.0 Component-based UI library for single-page healthcare dashboard.
+react-dom ^19.1.0 Renders React component tree into browser DOM.
+react-router-dom ^7.6.0 Client-side routing (/dashboard, /medicines, /prescriptions/digital, /medical-reports, etc.).
+@tailwindcss/vite ^4.1.6 Zero-config Tailwind CSS v4 Vite integration.
+@vitejs/plugin-react ^4.4.1 JSX transform & Fast Refresh plugin for Vite.
+tailwindcss ^4.1.6 Utility-first modern CSS framework for responsive healthcare layouts.
+vite ^6.3.5 Fast local dev server and production bundler.
+3.2 Backend & AI/OCR (backend/requirements.txt)
+Package Purpose
+Flask==3.1.3 Lightweight Python REST API framework handling routes, uploads & sessions.
+flask-cors==6.0.5 Enables safe credentialed requests between Vite dev server and Flask.
+python-dotenv==1.2.5 Loads local environment variables cleanly without hardcoding secrets.
+Pillow==13.0.0 Image validation, EXIF orientation handling & preprocessing.
+pypdf==7.4.2 Direct embedded text extraction from digital & multi-page PDFs.
+reportlab==5.2.0 Generates synthetic test PDFs and this complete project documentation PDF.
+numpy==2.5.5 Matrix/array operations for OpenCV image processing & skew math.
+opencv-python-headless==5.1.0.95 Auto-crop, deskew, denoising, shadow normalization, CLAHE & line segmentation.
+RapidFuzz==4.0.1 Fast strict string-similarity matching against the 284-medicine SQLite table.
+torch==2.16.0 PyTorch CPU runtime for Microsoft TrOCR inference and fine-tuning.
+transformers==5.27.1 Hugging Face VisionEncoderDecoderModel & TrOCRProcessor.
+sentencepiece==0.2.3 Subword tokenizer required by TrOCR.
+protobuf==7.37.1 Tokenizer serialization dependency for SentencePiece.
+Tesseract OCR v5.4.0 (Windows binary) Local printed-text OCR engine for scanned prescriptions & lab reports.
+4. System Architecture & Data Flow
+
+=== PAGE 6 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 6MCA Main Project  |  Implementation-Verified Documentation
+User / Browser
+React 19 + Vite + Tailwind v4
+Flask REST API
+Auth + Routes + Blueprints
+SQLite Database
+7 tables, 284 Indian meds
+Digital Rx / Report Engine
+pypdf + Tesseract v5 OCR
+Handwritten HTR Engine
+OpenCV + Fine-tuned TrOCR
+Intelligence & Safety
+RapidFuzz + Ref Range DB + Alerts
+HTTP/JSON SQL
+100% Local Zero-Cost Processing Stack — No Paid External APIs
+4.1 How a Request Flows End to End
+1. User → Frontend (React): User uploads a prescription/report or searches a medicine via Vite/React UI.
+2. Frontend → Backend (Flask API): Axios/fetch sends authenticated HTTP request (HttpOnly session cookie) to
+Flask blueprints.
+3. Processing Layer: Digital PDFs use pypdf; printed images use preprocessed Tesseract OCR v5; handwritten
+images run OpenCV + fine-tuned TrOCR.
+4. Intelligence & Safety Layer: Strict RapidFuzz matches medicines against SQLite; reference_ranges_db provides
+age/sex/unit-checked fallback ranges; health_alert_service evaluates critical thresholds.
+5. Storage Layer: Structured records persist in SQLite; original uploaded files live under backend/uploads/ with UUID
+filenames.
+6. Response → UI: JSON payload drives interactive cards, charts, category accordions, evidence panels, and
+comparison tables.
+
+=== PAGE 7 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 7MCA Main Project  |  Implementation-Verified Documentation
+5. Database Design (SQLite)
+Database file: backend/instance/mediassist.db. Uses foreign keys, timestamps, and safe additive migrations inside
+database.py.
+Table Name Live Rows Primary Role
+medical_report_results 9 Individual extracted lab tests, values, ranges, statuses & guidance JSON.
+medical_reports 1 Uploaded lab report metadata, summary counts & raw OCR text.
+medicines 284 Verified Indian medicine catalogue (generic, brand, uses, side effects, interactions).
+prescription_medicines 9 Extracted medicine rows linked via FK to uploaded_prescriptions.
+uploaded_prescriptions 2 Uploaded digital/handwritten prescription metadata, doctor/patient info & OCR text.
+user_activity 71 Audit trail of logins, lookups, uploads, and deletions per user.
+users 3 Stores registered user accounts with scrypt password hashes.
+5.1 Medicine Catalogue Breakdown (284 Medicines)
+Medicine Category Count Medicine Category Count
+Antibiotics & Antimicrobials 46 Antacids & Acidity 13
+Pain Relief & Anti-inflammatory 27 Respiratory Medicines 12
+Blood Pressure Medicines 26 Antihistamines & Allergy 11
+Neurological & Mental Health 23 Cough & Cold 8
+Gastrointestinal Medicines 21 Urological & Women's Health 8
+Diabetes Medicines 18 Eye & ENT Care 6
+Heart & Lipid Medicines 18 Bone, Joint & Gout 5
+Skin & Dermatological 18 Thyroid & Endocrine 5
+Vitamins & Supplements 15 Electrolytes & Emergency 4
+6. Implemented Modules Explained
+6.1 Authentication & Security
+Password hashing uses Werkzeug's scrypt algorithm (never plain text). Sessions are HttpOnly cookies verified via
+@login_required. Every prescription, report, and file endpoint enforces user_id scoping (returns HTTP 404 on
+cross-user access). Files are served via BytesIO to prevent Windows file-lock issues during delete.
+6.2 Medicine Lookup (284 Indian Medicines)
+Supports case-insensitive partial search across medicine name, generic name, Indian brand names (e.g., Dolo,
+Montek LC, Sompraz), and 18 categories, with autocomplete suggestions and an 8-section detail page (Overview,
+Uses, How It Works, Side Effects, Precautions, Contraindications, Drug Interactions, Storage).
+6.3 Digital Prescription Analysis
+Uses pypdf for digital/multi-page PDFs and Tesseract OCR v5 (forced UTF-8 decoding to prevent 'â€“' mojibake) for
+scanned images. A layout-aware state machine separates Header (Doctor name, qualifications, specialization, Reg.
+No), Hospital/Clinic (with click-to-call contact), Patient Info (including honorific lines like 'Mr. Philip John, 42 Years /
+Male 23 Mar 2018'), Diagnosis/Advice, and numbered multi-line medicine blocks. High-confidence exact
+
+=== PAGE 8 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 8MCA Main Project  |  Implementation-Verified Documentation
+generic/brand/combination matches are shown immediately as AI-recognized with auto-loaded medicine info and drug
+interaction checks; medium matches show 'Needs review'; unclear entries show 'Unable to recognize'.
+6.4 Handwritten Prescription Recognition
+Applies EXIF orientation correction, border auto-cropping, resolution normalization, deskewing, shadow/illumination
+normalization, gentle denoising, notebook ruling-line removal, and dual-variant CLAHE comparison before running
+line-by-line inference using our locally fine-tuned Microsoft TrOCR checkpoint (backend/models/trocr-rx-finetuned).
+Strips LaTeX hallucination artifacts (e.g., 'displaystyle') and uses strict RapidFuzz matching so unrelated drugs are
+never suggested on low-confidence text.
+6.5 Medical Report Understanding & Reference Range Fallback
+Automatically reads PDFs/images, extracts metadata and scientific-unit lab values (including ×10³/µL platelets & WBC,
+fL, pg, gm/dL, Fasting Glucose), evaluates each test with a 3-tier fallback priority: (1) valid range printed on the
+uploaded report, (2) age/sex/unit-checked local medical reference database (48+ documented adult profiles across 9
+categories), (3) 'Reference range unavailable'. Malformed report ranges (e.g., 23.0–17.0) stay flagged as Needs
+Review without guessing. Groups tests into 10 clinical categories, analyzes related-parameter panels, generates an AI
+Medical Report Summary with 'Questions for Your Doctor', and supports Previous vs. Current report comparison.
+
+=== PAGE 9 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 9MCA Main Project  |  Implementation-Verified Documentation
+7. AI Model Fine-Tuning & Real Evaluation Results
+To improve handwritten prescription recognition beyond general English handwriting,
+microsoft/trocr-small-handwritten was fine-tuned locally on the official Doctor's Handwritten Prescription BD
+dataset (ODbL license, 3,120 train / 780 validation / 780 test cropped medicine-name images). On our CPU-only
+laptop (16 GB RAM), the ViT encoder was frozen and the text decoder was fine-tuned for 3 epochs on 480 training
+images / 120 validation images (9m 10s total). Validation loss improved cleanly: Epoch 1 = 1.2289 → Epoch 2 =
+0.5270 → Epoch 3 = 0.3487.
+Metric (80 Unseen Test Images) Base Pretrained TrOCR Fine-Tuned (trocr-rx-finetuned)Improvement
+CER — Character Error Rate (lower better) 58.10% (0.581) 23.12% (0.2312) -60.2% error
+WER — Word Error Rate (lower better) 128.40% (1.284) 39.51% (0.3951) -69.2% error
+Exact Match Accuracy (higher better) 13.75% 60.00% +46.25 pts (4.4x)
+Inference Time (80 imgs, CPU) 27.1s 36.1s Local CPU
+7.1 Real Sample Predictions (Base vs. Fine-Tuned)
+Ground Truth Base Prediction Fine-Tuned Prediction Exact Match
+Aceta acete aceta YES
+Aceta acetu . aceta YES
+Ace ae e ace YES
+Alatrol year that i bacl NO
+Amodis amali amoli NO
+Atrizin atririo . atrizin YES
+Axodin axodin axodin YES
+Azithrocin azith-tocin azithrocin YES
+Azyth azyth azyth YES
+Az a2 az YES
+8. REST API Endpoints Reference
+Method & Endpoint Description
+POST /api/auth/register, /login, /logout User authentication & session management.
+GET /api/medicines, /suggestions, /<id> Medicine search, category filter, autocomplete & 8-section details.
+GET /api/prescriptions/capabilities Reports local Tesseract OCR and TrOCR (finetuned: true/false) availability.
+POST /api/prescriptions/digital/upload Processes digital PDF / printed prescription image into structured JSON.
+POST /api/prescriptions/handwritten/upload Preprocesses & runs fine-tuned TrOCR on handwritten image.
+POST /api/prescriptions/<id>/reparse Re-parses edited OCR text cleanly without duplicate cards.
+POST / PATCH / DELETE
+/api/prescriptions/<id>/medicines
+Add, edit/confirm, or remove individual medicine entries.
+GET /api/prescriptions/<id>/image, /preprocessed Serves original or OpenCV-cleaned image (user-isolated).
+POST /api/reports/upload-analyze Automated lab report OCR/PDF extraction, alerts & intelligence summary.
+
+=== PAGE 10 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 10MCA Main Project  |  Implementation-Verified Documentation
+Method & Endpoint Description
+GET /api/reports/<id> & /compare Retrieves full enriched report or compares Previous vs. Current report.
+PATCH /api/reports/<id>/results/<rid> Corrects an extracted test value/range and recalculates classifications.
+
+=== PAGE 11 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 11MCA Main Project  |  Implementation-Verified Documentation
+9. Implementation Status, Safety & Honest Limitations
+Module / Feature Status Notes
+Authentication &amp; Profiles Fully Implemented scrypt hashing, HttpOnly session cookies, activity logging.
+Medicine Lookup (284 meds) Fully Implemented 18 categories, generic/brand search, 8-section detail view.
+Digital Prescription Analysis Fully Implemented pypdf + Tesseract OCR v5, layout parser, evidence, auto info.
+Handwritten Prescription (TrOCR) Fully Implemented Fine-tuned on BD dataset (60% exact match on unseen words).
+Medical Report Analysis Fully Implemented Auto OCR/PDF, alerts, ref-range fallback, categories, AI summary, compare.
+Drug Interaction Check Partially Implemented Checks SQLite drug_interactions text across AI-recognized/confirmed meds.
+Standalone Interaction / Alt-Med Pages UI Placeholder Dedicated standalone navigation routes planned for future expansion.
+9.1 Honest Limitations (Good for Viva Defense)
+ The TrOCR checkpoint was fine-tuned on 480 cropped single medicine words (78 Bangladesh brands), not full
+messy Indian doctors' cursive sentences. Full GPU fine-tuning on all 3,120 images can raise accuracy further.
+ Digital Tesseract OCR can occasionally skip low-contrast coloured headers (e.g., blue clinic banner text) — when
+omitted, the app honestly shows 'Not clearly recognized'.
+ Drug interaction checks rely conservatively on the local 284-medicine SQLite dataset rather than a commercial
+clinical database (like Lexicomp/DrugBank).
+ Pediatric (< 18 years) fallback reference ranges are intentionally withheld because adult intervals are clinically
+unsafe for children.
+10. How to Run MediAssist AI Locally
+# Terminal 1 — Start Flask Backend (port 5000)
+& "d:\MCA FILES\S4\MAIN PROJECT\backend\venv\Scripts\python.exe" "d:\MCA FILES\S4\MAIN PROJECT\backend\run.py"
+# Terminal 2 — Start React/Vite Frontend (port 5173)
+npm --prefix "d:\MCA FILES\S4\MAIN PROJECT\frontend" run dev
+# Production Build Check
+npm --prefix "d:\MCA FILES\S4\MAIN PROJECT\frontend" run build
+11. MCA Viva Quick-Preparation Guide
+11.1 Two-Minute Project Introduction
+"Good morning. My MCA main project is MediAssist AI, a local, zero-cost intelligent medical information and
+prescription understanding system built with React, Flask, and SQLite. It solves the everyday problem of patients
+struggling to read prescriptions and lab reports. Unlike simple OCR demos, MediAssist AI uses separate pipelines for
+digital and handwritten prescriptions: pypdf and Tesseract OCR v5 with a layout-aware state machine for digital
+prescriptions, and OpenCV preprocessing plus a locally fine-tuned Microsoft TrOCR model for handwritten medicine
+names — reducing character error rate from 58.1% to 23.1% on real unseen test images. It connects extracted
+medicines to a 284-medicine Indian SQLite database and automatically checks lab reports with clinical categories,
+validated panic alerts, age/sex/unit-aware fallback reference ranges, and cross-report trend comparison."
+11.2 Frequently Asked Viva Questions
+Q1. Why separate Digital and Handwritten OCR pipelines?
+Printed text and cursive handwriting have very different visual structures. Tesseract OCR excels on clean printed text,
+while a Vision Transformer seq2seq model (TrOCR) fine-tuned on handwriting handles cursive strokes much better.
+Q2. How did you prevent unrelated medicine suggestions?
+We replaced loose partial-substring matching with strict full-word, length-ratio-guarded RapidFuzz similarity,
+
+=== PAGE 12 ===
+MediAssist AI  —  Complete Technical Documentation
+Page 12MCA Main Project  |  Implementation-Verified Documentation
+normalization of cursive confusions (rn↔m, vv↔w), and high score cutoffs (≥72% medium, ≥88% strong).
+Q3. How do you ensure medical safety?
+The system never invents values, never overwrites malformed ranges (e.g., 23.0–17.0), never applies adult ranges to
+children, distinguishes 'AI-recognized' from clinically verified, and displays clear educational disclaimers.
+Q4. Why run AI locally instead of calling paid APIs?
+Patient prescriptions contain private health data. Running TrOCR, Tesseract, OpenCV, and RapidFuzz locally ensures
+zero API cost, offline capability, and complete privacy on a 16 GB RAM laptop.

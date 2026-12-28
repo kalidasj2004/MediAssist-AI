@@ -15,13 +15,32 @@ import re
 
 CATEGORY_DEFS: list[tuple[str, str, list[str]]] = [
     (
+        "abs_diff",
+        "Absolute Differential Count",
+        ["abs", "absolute neutrophil", "absolute lymphocyte", "absolute monocyte", "absolute eosinophil", "absolute basophil", "anc", "alc"],
+    ),
+    (
+        "diff_wbc",
+        "Differential WBC Count",
+        ["neutrophil", "lymphocyte", "monocyte", "eosinophil", "basophil", "polymorph"],
+    ),
+    (
+        "platelet",
+        "Platelet Profile",
+        ["platelet", "plt", "mpv", "pdw", "pct", "plateletcrit"],
+    ),
+    (
+        "rbc_indices",
+        "Red Blood Cell Indices",
+        ["mcv", "mch", "mchc", "rdw-cv", "rdw-sd", "rdw"],
+    ),
+    (
         "cbc",
-        "Complete Blood Count (CBC)",
+        "Complete Blood Count",
         [
             "haemoglobin", "hemoglobin", "hgb", "hb", "rbc", "red blood cell", "wbc",
-            "white blood cell", "tlc", "platelet", "plt", "hematocrit", "haematocrit",
-            "pcv", "mcv", "mch", "mchc", "rdw", "neutrophil", "lymphocyte",
-            "monocyte", "eosinophil", "basophil", "esr",
+            "white blood cell", "total count", "tlc", "leucocyte", "leukocyte",
+            "hematocrit", "haematocrit", "pcv", "esr",
         ],
     ),
     (

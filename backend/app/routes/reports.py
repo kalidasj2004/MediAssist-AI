@@ -249,8 +249,9 @@ def upload_and_analyze_report():
     raw_text = extraction["raw_text"]
 
     # Stage 2: Automatic metadata & laboratory test extraction
+    # Prefer coordinate-based dynamic table rows when detected on images; fall back to text parser
     auto_meta = extract_report_metadata(raw_text)
-    extracted_rows = extract_lab_rows_from_text(raw_text)
+    extracted_rows = extraction.get("structured_rows") or extract_lab_rows_from_text(raw_text)
 
     context = {
         "patient_age": auto_meta["patient_age"],

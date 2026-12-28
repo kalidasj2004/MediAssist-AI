@@ -569,7 +569,7 @@ LAB_GUIDANCE_PROFILES: list[dict] = [
 
 _NUM_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 _RANGE_RE = re.compile(
-    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*([+-]?\d+(?:\.\d+)?)\s*$",
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*([+-]?\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?)?\s*$",
     re.IGNORECASE,
 )
 _UPPER_RE = re.compile(r"^\s*(?:<=|≤|<)\s*([+-]?\d+(?:\.\d+)?)\s*$")
