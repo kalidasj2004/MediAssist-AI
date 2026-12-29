@@ -20,7 +20,17 @@ import csv
 import io
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+
+from PIL import Image, ImageOps
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:  # pragma: no cover
+    cv2 = None
+    np = None
 
 from app.services.ocr_service import get_tesseract_path
 
@@ -50,6 +60,79 @@ _SKIP_ROW_RE = re.compile(
 )
 
 
+def _reocr_numeric_cell(gray_img, bbox: tuple[int, int, int, int]) -> tuple[str, float | None]:
+    """Stage-2 high-res cell re-OCR using LSTM single-line mode + numeric whitelist.
+
+    Preserves decimal points and mathematical comparison symbols (<, >, <=, >=, +, -).
+    Never guesses or alters digits based on medical expectations.
+    """
+    tess = get_tesseract_path()
+    if not tess or cv2 is None or gray_img is None:
+        return "", None
+
+    h_img, w_img = gray_img.shape[:2]
+    x0, y0, x1, y1 = bbox
+    pad_x = max(8, int((x1 - x0) * 0.25))
+    pad_y = max(6, int((y1 - y0) * 0.35))
+    cx0, cy0 = max(0, x0 - pad_x), max(0, y0 - pad_y)
+    cx1, cy1 = min(w_img, x1 + pad_x), min(h_img, y1 + pad_y)
+    if (cx1 - cx0) < 6 or (cy1 - cy0) < 6:
+        return "", None
+
+    crop = gray_img[cy0:cy1, cx0:cx1]
+    # 3x cubic upscale + clean white border improves decimal-point recognition dramatically
+    up = cv2.resize(crop, (0, 0), fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+    bordered = cv2.copyMakeBorder(up, 14, 14, 14, 14, cv2.BORDER_CONSTANT, value=255)
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+    tmp_path = Path(tmp.name)
+    tmp.close()
+    try:
+        cv2.imwrite(str(tmp_path), bordered)
+        res = subprocess.run(
+            [
+                tess, str(tmp_path), "stdout",
+                "--oem", "1", "--psm", "7", "--dpi", "300",
+                "-c", "tessedit_char_whitelist=0123456789.,<>-+%",
+                "tsv",
+            ],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, check=False,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return "", None
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if res.returncode != 0 or not res.stdout:
+        return "", None
+    toks, confs = [], []
+    for row in csv.DictReader(io.StringIO(res.stdout), delimiter="\t"):
+        t = (row.get("text") or "").strip()
+        if t:
+            toks.append(t)
+            try:
+                c = float(row.get("conf", -1))
+                if c >= 0:
+                    confs.append(c)
+            except (TypeError, ValueError):
+                pass
+    text = " ".join(toks).strip()
+    avg_c = round(sum(confs) / len(confs), 1) if confs else None
+    return text, avg_c
+
+
+def _load_gray_for_crop(image_path: str | Path):
+    if cv2 is None:
+        return None
+    try:
+        with Image.open(image_path) as im:
+            im = ImageOps.exif_transpose(im).convert("L")
+            return np.array(im)
+    except Exception:
+        return cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+
+
 def run_tesseract_tsv(image_path: str | Path, psm: int = 6, timeout: int = 30) -> list[dict]:
     """Run local Tesseract OCR in TSV mode and return word tokens with pixel boxes & conf."""
     tess = get_tesseract_path()
@@ -57,7 +140,7 @@ def run_tesseract_tsv(image_path: str | Path, psm: int = 6, timeout: int = 30) -
         return []
     try:
         res = subprocess.run(
-            [tess, str(image_path), "stdout", "--psm", str(psm), "tsv"],
+            [tess, str(image_path), "stdout", "--oem", "1", "--psm", str(psm), "--dpi", "300", "tsv"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -198,6 +281,7 @@ def extract_table_rows_from_image(image_path: str | Path, psm: int = 6) -> dict 
         return None
 
     header_idx, col_bounds = header_info
+    gray_img = _load_gray_for_crop(image_path)
     extracted: list[dict] = []
     unparsed_rows: list[str] = []
 
@@ -258,7 +342,36 @@ def extract_table_rows_from_image(image_path: str | Path, psm: int = 6) -> dict 
 
         # Never leave a stray number glued inside test_name if it clearly came from value column
         conf_score, conf_label = _confidence_label(row)
+        val_words = buckets.get("observed_value", [])
+        val_conf, _ = _confidence_label(val_words)
+        verification_note = None
         status = "extracted" if (name_raw and clean_val) else "needs_review"
+
+        # Stage-2 Multi-Stage Verification: re-OCR uncertain numeric value cells at 3x resolution
+        if val_words and gray_img is not None and (val_conf is None or val_conf < 90 or "." not in clean_val):
+            bx0 = min(w["x0"] for w in val_words)
+            by0 = min(w["y0"] for w in val_words)
+            bx1 = max(w["x1"] for w in val_words)
+            by1 = max(w["y1"] for w in val_words)
+            re_txt, re_conf = _reocr_numeric_cell(gray_img, (bx0, by0, bx1, by1))
+            m_re = re.search(r"[<>]=?\s*\d+(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:,\d{3})*(?:\.\d+)?", re_txt)
+            if m_re:
+                re_val = m_re.group(0).strip()
+                if re_val == clean_val:
+                    verification_note = "dual_ocr_agreed"
+                elif re_conf is not None and (val_conf is None or re_conf > val_conf + 6):
+                    verification_note = f"reocr_preferred (orig={clean_val}, reocr={re_val})"
+                    clean_val = re_val
+                    status = "needs_review"
+                    conf_label = "medium"
+                elif "." in re_val and "." not in clean_val and re_val.replace(".", "") == clean_val.replace(",", ""):
+                    # Exact same digit sequence with decimal point detected at 3x resolution
+                    verification_note = f"decimal_recovered (orig={clean_val}, reocr={re_val})"
+                    clean_val = re_val
+                    status = "needs_review"
+                    conf_label = "medium"
+                else:
+                    verification_note = f"ocr_disagreement (orig={clean_val}, reocr={re_val})"
 
         extracted.append(
             {
@@ -270,6 +383,7 @@ def extract_table_rows_from_image(image_path: str | Path, psm: int = 6) -> dict 
                 "confidence": conf_label,
                 "ocr_confidence": conf_score,
                 "extraction_status": status,
+                "verification_note": verification_note,
                 "raw_row_text": full_text,
             }
         )

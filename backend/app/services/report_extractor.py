@@ -97,15 +97,32 @@ def validate_and_save_report(file_storage, upload_root: str) -> dict:
 
 
 def preprocess_image_for_ocr(image_path: str, mode: str = "contrast") -> Path:
-    """Apply lightweight Pillow preprocessing to improve OCR legibility on scans."""
+    """Apply resolution-aware, stroke-preserving preprocessing for medical lab OCR.
+
+    - Honors EXIF phone orientation.
+    - Upscales small screenshots/scans to ~2000 px width so decimal points remain sharp.
+    - 'clean': shadow-normalized grayscale (OpenCV if available) or light autocontrast.
+    - 'contrast': mild autocontrast + gentle sharpening for faded printed scans.
+    """
     with Image.open(image_path) as img:
-        gray = ImageOps.grayscale(img)
+        oriented = ImageOps.exif_transpose(img)
+        gray = ImageOps.grayscale(oriented)
         w, h = gray.size
-        if w < 1600:
-            scale = min(2.5, 1800.0 / max(w, 1))
+        if w < 2000:
+            scale = min(3.0, 2200.0 / max(w, 1))
             gray = gray.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+
         if mode == "clean":
-            out_img = ImageOps.autocontrast(gray, cutoff=0.5)
+            try:
+                import cv2
+                import numpy as np
+                arr = np.array(gray)
+                bg = cv2.GaussianBlur(arr, (0, 0), sigmaX=max(20, min(arr.shape[:2]) // 18))
+                bg = np.clip(bg, 1, 255)
+                norm = np.clip(cv2.divide(arr, bg, scale=248), 0, 255).astype(np.uint8)
+                out_img = Image.fromarray(norm)
+            except Exception:
+                out_img = ImageOps.autocontrast(gray, cutoff=0.5)
         else:
             contrasted = ImageOps.autocontrast(gray, cutoff=1)
             out_img = contrasted.filter(ImageFilter.SHARPEN)
@@ -141,8 +158,18 @@ def _run_tesseract(image_path: str) -> dict:
         preprocessed_path = None
         try:
             preprocessed_path = preprocess_image_for_ocr(image_path, mode=mode)
-            # Priority 1: Coordinate-based dynamic TSV table extraction
-            tbl = extract_table_rows_from_image(preprocessed_path, psm=6)
+            # Priority 1: Coordinate-based dynamic TSV table extraction (compare PSM 6 & PSM 4)
+            tbl = None
+            best_tbl_score = (-1, -1, -1.0)
+            for psm in (6, 4):
+                cand = extract_table_rows_from_image(preprocessed_path, psm=psm)
+                if cand and cand["rows"]:
+                    confs = [r["ocr_confidence"] for r in cand["rows"] if r.get("ocr_confidence") is not None]
+                    avg_c = sum(confs) / len(confs) if confs else 0.0
+                    sc = (len(cand["columns_detected"]), len(cand["rows"]), avg_c)
+                    if sc > best_tbl_score:
+                        best_tbl_score = sc
+                        tbl = cand
             if tbl and tbl["rows"]:
                 norm_rows = []
                 for rr in tbl["rows"]:
@@ -159,6 +186,7 @@ def _run_tesseract(image_path: str) -> dict:
                             "confidence": rr["confidence"],
                             "ocr_confidence": rr["ocr_confidence"],
                             "extraction_status": rr["extraction_status"],
+                            "verification_note": rr.get("verification_note"),
                             "raw_row_text": rr["raw_row_text"],
                         }
                     )

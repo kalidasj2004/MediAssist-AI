@@ -12,10 +12,9 @@ from app.services.health_alert_service import (
     evaluate_lab_result,
 )
 from app.services.ocr_service import get_ocr_capabilities
+from app.services.extraction_engine import extract_report_unified
 from app.services.report_extractor import (
     ReportFileError,
-    extract_document_text,
-    extract_lab_rows_from_text,
     extract_report_metadata,
     validate_and_save_report,
 )
@@ -244,14 +243,13 @@ def upload_and_analyze_report():
     except ReportFileError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    # Stage 1: Automatic text extraction (digital PDF via pypdf; image via preprocessed local OCR)
-    extraction = extract_document_text(file_meta["file_path"], file_meta["mime_type"])
+    # Stage 1: Unified multi-strategy extraction (digital PDF / preprocessed TSV table OCR / text reconciliation)
+    extraction = extract_report_unified(file_meta["file_path"], file_meta["mime_type"])
     raw_text = extraction["raw_text"]
 
-    # Stage 2: Automatic metadata & laboratory test extraction
-    # Prefer coordinate-based dynamic table rows when detected on images; fall back to text parser
+    # Stage 2: Automatic metadata & reconciled laboratory test rows
     auto_meta = extract_report_metadata(raw_text)
-    extracted_rows = extraction.get("structured_rows") or extract_lab_rows_from_text(raw_text)
+    extracted_rows = extraction.get("structured_rows") or []
 
     context = {
         "patient_age": auto_meta["patient_age"],
@@ -371,6 +369,7 @@ def upload_and_analyze_report():
         {
             "message": "Report uploaded and processed automatically.",
             "report": report_payload,
+            "completeness_audit": extraction.get("completeness_audit"),
         }
     ), 201
 

@@ -656,7 +656,23 @@ def parse_reference_range(
     if not text:
         return None, None, ""
 
-    clean = text.replace(",", "")
+    # Strip common non-numeric prefixes (e.g. "—-:", "= Male:", "Ref:") and trailing units (e.g. "%", "g/dL", "X 10^6/uL")
+    clean = re.sub(
+        r"^(?:[=—–\-:;|•\s]*|(?:ref(?:erence)?(?:\s*range)?|male|female|adult|children|normal)\s*[:\-]?\s*)+",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
+    clean = re.sub(
+        r"\s*(?:%|mg/dL|g/dL|gm/dL|mmol/L|mEq/L|U/L|IU/L|fL|pg|ng/mL|pg/mL|[xX×]\s*\S+/\S+)\s*$",
+        "",
+        clean,
+        flags=re.IGNORECASE,
+    ).strip()
+    # Handle comma thousands separator (e.g. "4,000 - 11,000") vs comma decimal (e.g. "83,0-101")
+    clean = re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", clean)
+    clean = re.sub(r"(?<=\d),(?=\d{1,2}(?:\D|$))", ".", clean)
+
     m = _RANGE_RE.match(clean)
     if m:
         lo, hi = float(m.group(1)), float(m.group(2))
@@ -772,14 +788,59 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
                 },
             }
 
-    # Case 1B: Unreadable value OR malformed reference range (e.g. 23.0-17.0) -> Needs Review
-    if value_num is None or (ref_low is None and ref_high is None):
-        ref_source = "uploaded_report_malformed" if value_num is not None else "unavailable"
-        reason = (
-            "The result value is missing or could not be read reliably as a number."
-            if value_num is None
-            else f"The supplied reference range ('{ref_clean}') appears malformed or invalid (e.g. lower limit greater than upper limit). Please check the original report."
+    # Case 1B: Readable value, malformed/unparseable reference range -> try verified DB fallback; else 'Not available' / 'not_evaluated'
+    # NEVER send a readable extracted value to Verification solely because the reference range is missing or unparseable.
+    if value_num is not None and (ref_low is None and ref_high is None):
+        fallback = lookup_fallback_reference_range(
+            test_name=test_name,
+            unit=unit,
+            patient_age=context.get("patient_age"),
+            patient_sex=context.get("patient_sex"),
         )
+        if fallback is not None:
+            ref_low = fallback["ref_low"]
+            ref_high = fallback["ref_high"]
+            ref_text = fallback["ref_text"]
+            ref_source = "reference_database"
+            ref_source_detail = f"Medical reference database ({fallback['source']}). Original printed range ('{ref_clean}') could not be parsed cleanly."
+            source_note = ref_source_detail
+        else:
+            return {
+                "test_name": test_name or "Unnamed Test",
+                "value_raw": value_raw or "—",
+                "value_num": value_num,
+                "unit": unit,
+                "ref_low": None,
+                "ref_high": None,
+                "ref_text": "Not available",
+                "ref_source": "unavailable",
+                "comparison_status": "not_evaluated",
+                "alert_level": "no_range",
+                "direction": None,
+                "needs_verification": False,
+                "guidance": {
+                    "normal_message": None,
+                    "ref_source": "unavailable",
+                    "raw_ref_text": ref_clean,
+                    "ref_source_detail": f"No reliable reference range available (original OCR text: '{ref_clean}').",
+                    "what_happened": f"{test_name} ({value_raw} {unit}) was extracted cleanly, but no reliable reference range was available for comparison.",
+                    "what_it_means": (
+                        profile["what_it_measures"]
+                        if profile
+                        else "This value was extracted cleanly, but was not evaluated because no reliable reference range was available."
+                    ),
+                    "possible_reasons": ["The printed reference range could not be parsed reliably or was absent from the report."],
+                    "what_you_can_do": ["Compare with the printed reference range on your original lab report or ask your doctor."],
+                    "when_to_seek_help": "Discuss this result with your doctor alongside the rest of your report.",
+                    "context_notes": context_notes,
+                    "educational_note": EDUCATIONAL_NOTE,
+                    "source_note": source_note,
+                },
+            }
+
+    # Case 1C: Genuine OCR extraction failure (unreadable / non-numeric observed value or missing name) -> Verification
+    if value_num is None:
+        reason = "The result value is missing or could not be read reliably as a number."
         return {
             "test_name": test_name or "Unnamed Test",
             "value_raw": value_raw or "—",
@@ -787,31 +848,25 @@ def evaluate_lab_result(row: dict, context: dict | None = None) -> dict:
             "unit": unit,
             "ref_low": ref_low,
             "ref_high": ref_high,
-            "ref_text": ref_text or "Not supplied",
-            "ref_source": ref_source,
+            "ref_text": ref_text or "Not available",
+            "ref_source": "unavailable",
             "comparison_status": "unable_to_determine",
             "alert_level": "verification",
             "direction": None,
             "needs_verification": True,
             "guidance": {
                 "normal_message": None,
-                "ref_source": ref_source,
+                "ref_source": "unavailable",
                 "ref_source_detail": reason,
-                "what_happened": f"Needs review — {reason}",
+                "what_happened": f"Needs verification — {reason}",
                 "what_it_means": (
                     profile["what_it_measures"]
                     if profile
-                    else "This system does not invent reference ranges or guess unclear values."
+                    else "This system does not invent values or guess unclear numbers."
                 ),
-                "possible_reasons": [
-                    "A scanned value or reference range may have an OCR error (such as a swapped digit).",
-                    "Laboratory reference ranges vary by lab method, age, sex, and unit.",
-                ],
-                "what_you_can_do": [
-                    "Verify the exact number, unit, and printed reference range directly from the original lab report.",
-                    "Use Edit to correct only the malformed field.",
-                ],
-                "when_to_seek_help": "Review with your doctor or pharmacist — do not assume an unverified result is normal.",
+                "possible_reasons": ["The scanned result value was incomplete, ambiguous, or non-numeric."],
+                "what_you_can_do": ["Check the exact value directly on the original report and use Edit if needed."],
+                "when_to_seek_help": "Review with your doctor — do not assume an unverified result is normal.",
                 "context_notes": context_notes,
                 "educational_note": EDUCATIONAL_NOTE,
                 "source_note": source_note,
@@ -977,7 +1032,7 @@ def build_report_summary(results: list[dict]) -> dict:
     above = sum(1 for r in results if r["comparison_status"] == "above_range")
     below = sum(1 for r in results if r["comparison_status"] == "below_range")
     verification = sum(1 for r in results if r["comparison_status"] == "unable_to_determine")
-    range_unavailable = sum(1 for r in results if r["comparison_status"] == "reference_range_unavailable")
+    range_unavailable = sum(1 for r in results if r["comparison_status"] in ("reference_range_unavailable", "not_evaluated"))
     critical = sum(1 for r in results if r["alert_level"] == "critical")
 
     important_findings: list[dict] = []
