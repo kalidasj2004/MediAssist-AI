@@ -96,13 +96,41 @@ def validate_and_save_report(file_storage, upload_root: str) -> dict:
     }
 
 
+def _deskew_gray_array(arr):
+    """Correct small document skew (0.5°–12°) using ink-pixel minimum area rectangle."""
+    try:
+        import cv2
+        import numpy as np
+        inv = cv2.bitwise_not(arr)
+        _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        coords = np.column_stack(np.where(thresh > 0))
+        if coords.shape[0] < 80:
+            return arr
+        angle = cv2.minAreaRect(coords)[-1]
+        if angle < -45:
+            angle = -(90 + angle)
+        else:
+            angle = -angle
+        if abs(angle) < 0.5 or abs(angle) > 12.0:
+            return arr
+        h, w = arr.shape[:2]
+        mat = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
+        return cv2.warpAffine(
+            arr, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+        )
+    except Exception:
+        return arr
+
+
 def preprocess_image_for_ocr(image_path: str, mode: str = "contrast") -> Path:
-    """Apply resolution-aware, stroke-preserving preprocessing for medical lab OCR.
+    """Apply resolution-aware, deskewed, stroke-preserving preprocessing for medical OCR.
 
     - Honors EXIF phone orientation.
-    - Upscales small screenshots/scans to ~2000 px width so decimal points remain sharp.
-    - 'clean': shadow-normalized grayscale (OpenCV if available) or light autocontrast.
+    - Upscales small screenshots/scans to ~2000–2200 px width so decimal points stay sharp.
+    - Corrects small skew (0.5°–12°) automatically when OpenCV is available.
+    - 'clean': shadow-normalized grayscale (OpenCV) or light autocontrast.
     - 'contrast': mild autocontrast + gentle sharpening for faded printed scans.
+    - 'adaptive': Gaussian adaptive thresholding for uneven lighting / shadowed scans.
     """
     with Image.open(image_path) as img:
         oriented = ImageOps.exif_transpose(img)
@@ -112,15 +140,22 @@ def preprocess_image_for_ocr(image_path: str, mode: str = "contrast") -> Path:
             scale = min(3.0, 2200.0 / max(w, 1))
             gray = gray.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
 
-        if mode == "clean":
+        if mode in ("clean", "adaptive"):
             try:
                 import cv2
                 import numpy as np
-                arr = np.array(gray)
-                bg = cv2.GaussianBlur(arr, (0, 0), sigmaX=max(20, min(arr.shape[:2]) // 18))
-                bg = np.clip(bg, 1, 255)
-                norm = np.clip(cv2.divide(arr, bg, scale=248), 0, 255).astype(np.uint8)
-                out_img = Image.fromarray(norm)
+                arr = _deskew_gray_array(np.array(gray))
+                if mode == "adaptive":
+                    den = cv2.fastNlMeansDenoising(arr, h=7)
+                    out_arr = cv2.adaptiveThreshold(
+                        den, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 11
+                    )
+                    out_img = Image.fromarray(out_arr)
+                else:
+                    bg = cv2.GaussianBlur(arr, (0, 0), sigmaX=max(20, min(arr.shape[:2]) // 18))
+                    bg = np.clip(bg, 1, 255)
+                    norm = np.clip(cv2.divide(arr, bg, scale=248), 0, 255).astype(np.uint8)
+                    out_img = Image.fromarray(norm)
             except Exception:
                 out_img = ImageOps.autocontrast(gray, cutoff=0.5)
         else:
@@ -260,15 +295,71 @@ def _run_tesseract(image_path: str) -> dict:
     }
 
 
+def _render_pdf_page_to_png(file_path: str, page_index: int, dpi: int = 300) -> Path | None:
+    """Render a single PDF page to a temporary high-resolution PNG using pypdfium2."""
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return None
+    pdf = pdfium.PdfDocument(str(file_path))
+    try:
+        if page_index < 0 or page_index >= len(pdf):
+            return None
+        page = pdf[page_index]
+        scale = float(dpi) / 72.0
+        bitmap = page.render(scale=scale)
+        pil_img = bitmap.to_pil()
+        tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        tmp_path = Path(tmp.name)
+        tmp.close()
+        pil_img.save(str(tmp_path), format="PNG")
+        return tmp_path
+    finally:
+        pdf.close()
+
+
+def _ocr_single_page_image(image_path: str, tesseract_path: str) -> str:
+    """Run local Tesseract OCR on a rendered PDF page using variable-layout PSM 4 then PSM 6."""
+    best_txt = ""
+    for mode in ("clean", "contrast"):
+        pre_path = None
+        try:
+            pre_path = preprocess_image_for_ocr(image_path, mode=mode)
+            for psm in ("4", "6"):
+                proc = subprocess.run(
+                    [tesseract_path, str(pre_path), "stdout", "--oem", "1", "--psm", psm],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    cand = (proc.stdout or "").strip()
+                    if len(cand) > len(best_txt):
+                        best_txt = cand
+        except (subprocess.SubprocessError, OSError):
+            continue
+        finally:
+            if pre_path is not None:
+                pre_path.unlink(missing_ok=True)
+    return best_txt
+
+
 def extract_document_text(file_path: str, mime_type: str) -> dict:
-    """Automatically extract text from a digital PDF or scanned image report."""
+    """Extract text from digital PDFs, scanned PDFs, hybrid mixed PDFs, or images.
+
+    Per-page hybrid logic:
+    - Uses native `pypdf` extraction when a page contains >= 25 alphanumeric characters
+      (no duplicate OCR on digital pages).
+    - Converts image-only/scanned pages to 300 DPI PNG via `pypdfium2` and runs local
+      Tesseract v5 OCR while preserving exact page order.
+    """
     if mime_type == "application/pdf":
         try:
             reader = PdfReader(str(file_path))
-            pages_text = []
-            for page in reader.pages:
-                pages_text.append(page.extract_text() or "")
-            combined = "\n".join(pages_text).strip()
+            num_pages = len(reader.pages)
         except Exception as exc:
             return {
                 "extraction_method": "pdf_text",
@@ -277,31 +368,90 @@ def extract_document_text(file_path: str, mime_type: str) -> dict:
                 "message": f"Could not read PDF contents: {exc}",
             }
 
-        if len(combined) >= 20:
-            return {
-                "extraction_method": "pdf_text",
-                "extraction_status": "extracted",
-                "raw_text": combined,
-                "message": f"Text extracted automatically from {len(reader.pages)} PDF page(s).",
-            }
-
-        # Likely a scanned image-only PDF
         tesseract_path = get_tesseract_path()
-        if not tesseract_path:
+        page_texts: list[str] = []
+        pages_meta: list[dict] = []
+        digital_count = 0
+        ocr_count = 0
+
+        for idx, page in enumerate(reader.pages):
+            native = (page.extract_text() or "").strip()
+            alnum_count = len(re.findall(r"[A-Za-z0-9]", native))
+            if alnum_count >= 25:
+                page_texts.append(native)
+                pages_meta.append({"page": idx + 1, "method": "pdf_text", "chars": len(native)})
+                digital_count += 1
+                continue
+
+            # Page has little/no embedded text -> treat as scanned image page
+            if not tesseract_path:
+                pages_meta.append({"page": idx + 1, "method": "ocr_unavailable", "chars": len(native)})
+                if native:
+                    page_texts.append(native)
+                continue
+
+            rendered = _render_pdf_page_to_png(file_path, idx, dpi=300)
+            if rendered is None:
+                pages_meta.append({"page": idx + 1, "method": "renderer_unavailable", "chars": len(native)})
+                if native:
+                    page_texts.append(native)
+                continue
+
+            try:
+                ocr_txt = _ocr_single_page_image(str(rendered), tesseract_path)
+            finally:
+                rendered.unlink(missing_ok=True)
+
+            if ocr_txt:
+                page_texts.append(ocr_txt)
+                pages_meta.append({"page": idx + 1, "method": "pdf_scanned_ocr", "chars": len(ocr_txt)})
+                ocr_count += 1
+            elif native:
+                page_texts.append(native)
+                pages_meta.append({"page": idx + 1, "method": "pdf_text", "chars": len(native)})
+                digital_count += 1
+            else:
+                pages_meta.append({"page": idx + 1, "method": "no_text_found", "chars": 0})
+
+        combined = "\n\n".join(t for t in page_texts if t.strip()).strip()
+        if digital_count > 0 and ocr_count > 0:
+            method = "pdf_hybrid"
+            msg = f"Extracted {num_pages} PDF page(s) ({digital_count} digital text, {ocr_count} scanned OCR)."
+        elif ocr_count > 0:
+            method = "pdf_scanned_ocr"
+            msg = f"Extracted {ocr_count}/{num_pages} scanned PDF page(s) via 300 DPI pypdfium2 + local Tesseract OCR."
+        elif digital_count > 0:
+            method = "pdf_text"
+            msg = f"Text extracted automatically from {digital_count} digital PDF page(s)."
+        elif not tesseract_path:
             return {
                 "extraction_method": "ocr_unavailable",
                 "extraction_status": "ocr_unavailable",
                 "raw_text": combined,
+                "page_count": num_pages,
+                "pages": pages_meta,
                 "message": (
                     "This PDF contains little or no selectable digital text (it looks like a scanned PDF). "
                     "Automated OCR for scanned PDFs requires local Tesseract OCR to be installed."
                 ),
             }
+        else:
+            return {
+                "extraction_method": "pdf_scanned_ocr",
+                "extraction_status": "no_text_found",
+                "raw_text": combined,
+                "page_count": num_pages,
+                "pages": pages_meta,
+                "message": "No readable text found inside this PDF after scanning. Please upload a clearer document.",
+            }
+
         return {
-            "extraction_method": "pdf_text",
-            "extraction_status": "no_text_found",
+            "extraction_method": method,
+            "extraction_status": "extracted",
             "raw_text": combined,
-            "message": "No selectable text found inside this PDF. Upload a clear digital PDF or PNG/JPG scan.",
+            "page_count": num_pages,
+            "pages": pages_meta,
+            "message": msg,
         }
 
     # Image file (JPG/JPEG/PNG)

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -286,6 +287,7 @@ export default function MedicalReportsPage() {
   const [processing, setProcessing] = useState(false);
   const [activeStep, setActiveStep] = useState(0);
   const [error, setError] = useState("");
+  const [wrongDocRedirect, setWrongDocRedirect] = useState("");
 
   const [activeReport, setActiveReport] = useState(null);
   const [savedReports, setSavedReports] = useState([]);
@@ -325,6 +327,7 @@ export default function MedicalReportsPage() {
   const processUploadedFile = async (file) => {
     if (!file) return;
     setError("");
+    setWrongDocRedirect("");
     const ext = file.name.split(".").pop()?.toLowerCase();
     if (!ACCEPTED_EXT.includes(ext)) {
       setError("Unsupported file format. Please upload a PDF, JPG, JPEG, or PNG report.");
@@ -354,6 +357,7 @@ export default function MedicalReportsPage() {
       await loadReports();
     } catch (err) {
       setError(err.message || "Could not process the uploaded medical report.");
+      setWrongDocRedirect(err.data?.redirect_to || "");
     } finally {
       window.clearInterval(timer);
       setProcessing(false);
@@ -434,8 +438,24 @@ export default function MedicalReportsPage() {
           </div>
 
           {error && (
-            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700">
-              {error}
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 space-y-2.5">
+              <p>{error}</p>
+              {wrongDocRedirect && (
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    to={wrongDocRedirect}
+                    className="inline-flex items-center rounded-lg bg-[#087fb9] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#066ea0] transition-colors"
+                  >
+                    Go to Prescription Analysis
+                  </Link>
+                  <Link
+                    to="/dashboard"
+                    className="inline-flex items-center rounded-lg border border-red-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-[#172b45] hover:bg-slate-50 transition-colors"
+                  >
+                    Return to Dashboard
+                  </Link>
+                </div>
+              )}
             </div>
           )}
 

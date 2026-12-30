@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import Blueprint, Response, current_app, jsonify, request, send_file, session
 
 from app.database import get_db, log_activity
+from app.services.document_guard import detect_document_kind
 from app.services.health_alert_service import (
     EDUCATIONAL_NOTE,
     build_report_summary,
@@ -246,6 +247,22 @@ def upload_and_analyze_report():
     # Stage 1: Unified multi-strategy extraction (digital PDF / preprocessed TSV table OCR / text reconciliation)
     extraction = extract_report_unified(file_meta["file_path"], file_meta["mime_type"])
     raw_text = extraction["raw_text"]
+
+    # Backend Document-Type Guard: reject prescriptions BEFORE running any lab analysis or DB insert!
+    doc_check = detect_document_kind(raw_text)
+    if doc_check["kind"] == "prescription":
+        try:
+            Path(file_meta["file_path"]).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return jsonify(
+            {
+                "error": "This appears to be a medical prescription. Please upload it in the Prescription Analysis section.",
+                "detected_type": "prescription",
+                "redirect_to": "/prescriptions/digital",
+                "reason": doc_check["reason"],
+            }
+        ), 422
 
     # Stage 2: Automatic metadata & reconciled laboratory test rows
     auto_meta = extract_report_metadata(raw_text)

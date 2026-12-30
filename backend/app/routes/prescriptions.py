@@ -7,6 +7,7 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request, send_file, session
 
 from app.database import get_db, log_activity
+from app.services.document_guard import detect_document_kind
 from app.services.file_service import (
     FileValidationError,
     remove_stored_file,
@@ -157,6 +158,8 @@ def _load_full_prescription(db, prescription_id: int, user_id: int) -> dict | No
         if pm:
             m["matching_method"] = pm.get("matching_method", "fuzzy_match" if m["suggestions"] else "unmatched")
             m["route"] = pm.get("route", "")
+            m["field_confidence"] = pm.get("field_confidence")
+            m["needs_review_fields"] = pm.get("needs_review_fields", [])
         else:
             top_score = m["suggestions"][0]["score"] if m["suggestions"] else 0
             m["matching_method"] = (
@@ -165,6 +168,17 @@ def _load_full_prescription(db, prescription_id: int, user_id: int) -> dict | No
                 "fuzzy_match" if m["suggestions"] else "unmatched"
             )
             m["route"] = ""
+            m["field_confidence"] = {
+                "medicine_name": m["confidence_label"],
+                "strength": "extracted" if m.get("strength") else "missing",
+                "dosage": "extracted" if m.get("dosage") else "missing",
+                "frequency": "extracted" if m.get("frequency") else "missing",
+                "duration": "extracted" if m.get("duration") else "missing",
+                "instructions": "extracted" if m.get("instructions") else "missing",
+            }
+            m["needs_review_fields"] = [
+                k for k, v in m["field_confidence"].items() if v in ("missing", "low", "medium")
+            ]
     data["sections"] = {
         "doctor": parsed["doctor"],
         "hospital": parsed["hospital"],
@@ -390,6 +404,19 @@ def upload_digital_prescription():
     extraction = extract_document_text(meta["file_path"], meta["mime_type"])
     header_text = _extract_prescription_header_text(meta["file_path"], meta["mime_type"])
     raw_text = _merge_missing_header_lines(extraction["raw_text"] or "", header_text)
+
+    # Symmetric Backend Document-Type Guard: reject lab reports uploaded to Prescription Analysis
+    doc_check = detect_document_kind(raw_text)
+    if doc_check["kind"] == "lab_report":
+        remove_stored_file(meta["file_path"], current_app.config["UPLOAD_FOLDER"])
+        return jsonify(
+            {
+                "error": "This appears to be a medical laboratory report. Please upload it in the Medical Reports section.",
+                "detected_type": "lab_report",
+                "redirect_to": "/reports",
+                "reason": doc_check["reason"],
+            }
+        ), 422
 
     db = get_db()
     parsed = parse_structured_prescription(raw_text, db=db)

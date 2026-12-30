@@ -674,6 +674,15 @@ def _detect_route(text: str) -> str:
     return ""
 
 
+_UNNUMBERED_MED_START_RE = re.compile(
+    r"^(?!\s*(?:inhale|take|apply|use|swallow|chew|dissolve|shake|instill|complete|\())"
+    r"[A-Za-z][A-Za-z0-9\s\-]{2,}?"
+    r"(?:\b(?:tablet|tab|capsule|cap|inhaler|transhaler|syrup|syp|injection|inj|cream|ointment|gel|drops?|spray|patch)\b|"
+    r"\b\d\s*-\s*\d\s*-\s*\d(?:\s*-\s*\d)?\b)",
+    re.IGNORECASE,
+)
+
+
 def _parse_timing_fields(text: str) -> dict:
     freqs = []
     for m in _FREQ_STRICT_RE.finditer(text):
@@ -931,6 +940,56 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
             med_blocks.append(current_block)
             continue
 
+        # Unnumbered medicine row inside rx_table (e.g. when OCR drops left-margin row digits like 1, 2, 3)
+        # Only start a new block when the line has a brand/form AND schedule/qty/duration,
+        # AND is NOT a continuation line of an active block whose generic composition is still empty.
+        has_schedule_on_line = bool(
+            re.search(r"\b\d\s*-\s*\d\s*-\s*\d(?:\s*-\s*\d)?\b|\b(?:OD|BD|BID|TDS|TID|QID|HS|SOS|PRN)\b", line, re.I)
+        )
+        if (
+            section == "rx_table"
+            and not _STRENGTH_RE.search(line)
+            and not _INSTRUCTION_LINE_RE.match(line)
+            and not re.match(r"^(?:regular|continuous|ongoing|after|before|with|for)\b", line, re.I)
+            and _UNNUMBERED_MED_START_RE.search(line)
+            and (
+                has_schedule_on_line
+                or (
+                    (current_block is None or bool(current_block.get("generic_line")))
+                    and (_QTY_RE.search(line) or _DURATION_RE.search(line))
+                )
+            )
+            and not (
+                current_block is not None
+                and not current_block.get("generic_line")
+                and current_block.get("lines")
+                and len(current_block["lines"]) == 1
+                and not has_schedule_on_line
+            )
+        ):
+            brand_hint = re.split(
+                r"\s+(?:tablet|tab|capsule|cap|inhaler|syrup|syp|injection|inj|cream|ointment|gel|drops?|spray|patch)\b|"
+                r"\b\d\s*-\s*\d\s*-\s*\d|\b\d+\s*(?:days?|tablets?|capsules?|inhalers?)\b|"
+                r"\b(?:OD|BD|TDS|QID|HS)\b",
+                line,
+                flags=re.I,
+            )[0].strip(" |-:,.")
+            timing = _parse_timing_fields(line)
+            current_block = {
+                "brand_line": line,
+                "brand_name": brand_hint,
+                "generic_line": "",
+                "lines": [line],
+                "frequency": timing["frequency"],
+                "duration": timing["duration"],
+                "instructions": timing["instructions"],
+                "dosage": timing["dosage"],
+                "strength": timing["strength"],
+                "route": timing["route"],
+            }
+            med_blocks.append(current_block)
+            continue
+
         # Inside an active medicine block: merge composition / instructions / timing lines!
         if current_block is not None and section == "rx_table" and not _FORM_HINT_RE.match(line):
             current_block["lines"].append(line)
@@ -1023,6 +1082,18 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
             conf_label = "low"
             display_name = "Medicine not recognized"
 
+        field_confidence = {
+            "medicine_name": conf_label,
+            "strength": "extracted" if blk["strength"] else "missing",
+            "dosage": "extracted" if blk["dosage"] else "missing",
+            "frequency": "extracted" if blk["frequency"] else "missing",
+            "duration": "extracted" if blk["duration"] else "missing",
+            "instructions": "extracted" if blk["instructions"] else "missing",
+        }
+        needs_review_fields = [
+            f for f, st in field_confidence.items()
+            if st in ("missing", "low", "medium")
+        ]
         medicines.append(
             {
                 "medicine_name": display_name,
@@ -1039,6 +1110,8 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
                 "suggestions": suggs,
                 "confidence_score": None,
                 "confidence_label": conf_label,
+                "field_confidence": field_confidence,
+                "needs_review_fields": needs_review_fields,
                 "verified": 0,
             }
         )
