@@ -14,6 +14,7 @@ import {
   ExternalLink,
   FileCheck2,
   FileText,
+  Globe,
   HelpCircle,
   Loader2,
   Pencil,
@@ -28,6 +29,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import MedicineVisual from "./MedicineVisual.jsx";
 
 export const NOT_CLEAR = "Not clearly recognized";
 
@@ -441,11 +443,27 @@ export function RxMedicineCard({
   onToggleVerify,
   onDelete,
   onApplySuggestion,
+  onLookupOnline,
+  onConfirmCandidate,
+  lookingUpOnline = false,
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const status = getMedStatus(med);
   const StatusIcon = status.icon;
   const isLow = status.key === "low";
+  const olStatus = med.online_lookup?.status || "";
+  const onlineBadge =
+    olStatus === "identified"
+      ? { label: "Medicine identified", cls: "bg-[#EDF5FC] text-[#087fb9] ring-[#087fb9]/25" }
+      : olStatus === "user_confirmed"
+      ? { label: "Online confirmed", cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" }
+      : olStatus === "ambiguous"
+      ? { label: "Multiple matches", cls: "bg-amber-50 text-amber-800 ring-[#F59E0B]/40" }
+      : olStatus === "api_unavailable"
+      ? { label: "Lookup failed", cls: "bg-red-50 text-[#DC2626] ring-red-200" }
+      : olStatus === "not_found"
+      ? { label: "Not identified", cls: "bg-slate-100 text-slate-600 ring-slate-200" }
+      : { label: "Not yet searched", cls: "bg-slate-50 text-slate-500 ring-slate-200" };
 
   return (
     <article
@@ -464,6 +482,9 @@ export function RxMedicineCard({
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ring-1 ${status.pill}`}>
                   <StatusIcon className="h-3 w-3" /> {status.label}
+                </span>
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ring-1 ${onlineBadge.cls}`}>
+                  <Globe className="h-3 w-3" /> {onlineBadge.label}
                 </span>
                 {med.route && (
                   <span className="rounded-full bg-[#EDF5FC] px-2 py-0.5 text-[10.5px] font-medium text-[#087fb9]">
@@ -523,6 +544,16 @@ export function RxMedicineCard({
           </div>
         </div>
 
+        {/* Universal Medicine Visual (every medicine card gets actual image or 3D dosage fallback) */}
+        {!isEditing && (
+          <MedicineVisual
+            productImage={med.online_lookup?.product_image}
+            match={med.online_lookup?.match}
+            med={med}
+            medicineName={med.medicine_name}
+          />
+        )}
+
         {/* Body */}
         {isEditing ? (
           <div className="grid grid-cols-2 gap-2 text-xs">
@@ -542,26 +573,40 @@ export function RxMedicineCard({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2 rounded-2xl bg-[#F4F8FB] p-3.5 text-xs">
-            <div>
-              <p className="text-[10.5px] font-medium text-[#718096]">Strength</p>
-              <p className={`mt-0.5 font-semibold ${med.strength ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal"}`}>{med.strength || NOT_CLEAR}</p>
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-xl border border-[#e6eef5] bg-[#F8FBFE] px-3 py-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#718096]">Strength</p>
+                <p className={`mt-1 text-[13px] font-semibold leading-snug ${med.strength ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal text-xs"}`}>
+                  {med.strength || NOT_CLEAR}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#e6eef5] bg-[#F8FBFE] px-3 py-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#718096]">Quantity</p>
+                <p className={`mt-1 text-[13px] font-semibold leading-snug ${med.dosage ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal text-xs"}`}>
+                  {med.dosage || NOT_CLEAR}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#e6eef5] bg-[#F8FBFE] px-3 py-2.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-[#718096]">Frequency</p>
+                <p className={`mt-1 text-[13px] font-semibold leading-snug ${med.frequency ? "text-[#087fb9]" : "text-[#94a3b8] italic font-normal text-xs"}`}>
+                  {med.frequency || NOT_CLEAR}
+                </p>
+              </div>
+              <div className={`rounded-xl border px-3 py-2.5 ${med.duration ? "border-[#0D9488]/30 bg-[#E8F7F4]/60" : "border-[#e6eef5] bg-[#F8FBFE]"}`}>
+                <p className={`flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider ${med.duration ? "text-[#115E59]" : "text-[#718096]"}`}>
+                  <Clock className="h-3 w-3" /> Duration
+                </p>
+                <p className={`mt-1 text-[13px] font-bold leading-snug ${med.duration ? "text-[#115E59]" : "text-[#94a3b8] italic font-normal text-xs"}`}>
+                  {med.duration || NOT_CLEAR}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-[10.5px] font-medium text-[#718096]">Dosage / Quantity</p>
-              <p className={`mt-0.5 font-semibold ${med.dosage ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal"}`}>{med.dosage || NOT_CLEAR}</p>
-            </div>
-            <div>
-              <p className="text-[10.5px] font-medium text-[#718096]">Frequency</p>
-              <p className={`mt-0.5 font-semibold ${med.frequency ? "text-[#115E59]" : "text-[#94a3b8] italic font-normal"}`}>{med.frequency || NOT_CLEAR}</p>
-            </div>
-            <div>
-              <p className="text-[10.5px] font-medium text-[#718096]">Duration</p>
-              <p className={`mt-0.5 font-semibold ${med.duration ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal"}`}>{med.duration || NOT_CLEAR}</p>
-            </div>
-            <div className="col-span-2 border-t border-[#e4ecf4] pt-2">
-              <p className="text-[10.5px] font-medium text-[#718096]">Instructions</p>
-              <p className={`mt-0.5 font-medium ${med.instructions ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal"}`}>{med.instructions || NOT_CLEAR}</p>
+            <div className="rounded-xl border border-[#e6eef5] bg-[#F8FBFE] px-3 py-2.5 text-xs">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#718096]">Instructions</p>
+              <p className={`mt-1 font-medium leading-relaxed ${med.instructions ? "text-[#172B3A]" : "text-[#94a3b8] italic font-normal"}`}>
+                {med.instructions || NOT_CLEAR}
+              </p>
             </div>
           </div>
         )}
@@ -597,8 +642,18 @@ export function RxMedicineCard({
           </div>
         )}
 
-        {/* Auto-loaded DB Medicine Info (AI-recognized OR user-confirmed) */}
-        {(med.verified || med.confidence_label === "high") && med.medicine_info && !isEditing && (
+        {/* Online Medicine Lookup Section (Primary for Prescription Module) */}
+        {!isEditing && (
+          <OnlineLookupPanel
+            med={med}
+            lookingUp={lookingUpOnline}
+            onLookupOnline={onLookupOnline}
+            onConfirmCandidate={onConfirmCandidate}
+          />
+        )}
+
+        {/* Auto-loaded Local Reference Info (only when also present in local catalog) */}
+        {(med.verified || med.confidence_label === "high") && med.medicine_info && !med.online_lookup?.match && !isEditing && (
           <div className="space-y-1.5 rounded-2xl border border-[#0D9488]/25 bg-[#E8F7F4]/55 p-3.5 text-xs">
             <div className="flex items-center justify-between gap-2">
               <p className="flex items-center gap-1.5 font-semibold text-[#115E59]">
@@ -695,6 +750,190 @@ export function RxSkeletonList() {
           <div className="h-8 w-24 rounded-xl bg-[#edf3f9]" />
         </div>
       ))}
+    </div>
+  );
+}
+
+function OnlineLookupPanel({ med, lookingUp, onLookupOnline, onConfirmCandidate }) {
+  const ol = med.online_lookup;
+  const status = ol?.status;
+  const match = ol?.match;
+
+  const badgeStyles = {
+    identified: "bg-[#EDF5FC] text-[#087fb9] ring-[#087fb9]/25",
+    user_confirmed: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+    ambiguous: "bg-amber-50 text-amber-800 ring-[#F59E0B]/40",
+    not_found: "bg-slate-100 text-slate-600 ring-slate-200",
+    api_unavailable: "bg-red-50 text-[#DC2626] ring-red-200",
+  };
+  const badgeLabels = {
+    identified: "Medicine identified",
+    user_confirmed: "Online match confirmed",
+    ambiguous: "Multiple matches — confirm",
+    not_found: "No online match",
+    api_unavailable: "Lookup failed",
+  };
+
+  const infoStatus = ol?.clinical_info_status || (
+    (match?.common_uses && match?.side_effects && match?.precautions) ? "detailed"
+      : (match?.common_uses || match?.side_effects || match?.precautions || match?.contraindications) ? "partial"
+      : "unavailable"
+  );
+  const infoBadge = {
+    detailed: { label: "Detailed information available", cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+    partial: { label: "Partial information available", cls: "bg-amber-50 text-amber-800 ring-amber-200" },
+    unavailable: { label: "No additional information available", cls: "bg-slate-100 text-slate-600 ring-slate-200" },
+    failed: { label: "Lookup failed", cls: "bg-red-50 text-[#DC2626] ring-red-200" },
+  }[infoStatus];
+
+  const fieldLabelMap = {
+    common_uses: "Common uses",
+    side_effects: "Side effects",
+    precautions: "Precautions / Warnings",
+    contraindications: "Contraindications",
+  };
+  const missingLabels = (ol?.missing_fields || [])
+    .map((f) => fieldLabelMap[f] || f)
+    .filter(Boolean);
+
+  return (
+    <div className="space-y-2.5 rounded-2xl border border-[#d6e7f4] bg-[#F8FBFE] p-3.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-semibold text-[#087fb9]">
+            <Globe className="h-3.5 w-3.5" /> Online Medicine Lookup
+          </span>
+          {status && (
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${badgeStyles[status] || badgeStyles.not_found}`}>
+              {badgeLabels[status] || status}
+            </span>
+          )}
+          {ol && (status === "identified" || status === "user_confirmed") && infoBadge && (
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ${infoBadge.cls}`}>
+              {infoBadge.label}
+            </span>
+          )}
+          {ol?.cached && (
+            <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] text-[#718096] ring-1 ring-[#dce7ef]">
+              Cached
+            </span>
+          )}
+        </div>
+        {onLookupOnline && (
+          <button
+            type="button"
+            disabled={lookingUp}
+            onClick={() => onLookupOnline(med, Boolean(ol))}
+            className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[10.5px] font-semibold text-[#087fb9] ring-1 ring-[#cfe2f2] hover:bg-[#EDF5FC] disabled:opacity-50 cursor-pointer"
+          >
+            {lookingUp ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+            {ol ? "Refresh" : "Lookup Online"}
+          </button>
+        )}
+      </div>
+
+      {!ol && (
+        <p className="text-[11px] text-[#718096]">
+          Search beyond the local catalog using NRCeS BHTS (India), RxNorm, and openFDA Drug Labels.
+        </p>
+      )}
+
+      {ol && (status === "not_found" || status === "api_unavailable") && (
+        <p className={`text-[11px] leading-relaxed ${status === "api_unavailable" ? "text-[#DC2626]" : "text-[#64748b]"}`}>
+          {ol.message || "No reliable match found online. Original OCR text preserved."}
+        </p>
+      )}
+
+      {ol && status === "ambiguous" && ol.candidates?.length > 0 && (
+        <div className="space-y-2">
+          <p className="text-[11px] text-amber-900">{ol.message}</p>
+          <div className="space-y-1.5">
+            {ol.candidates.slice(0, 5).map((c, idx) => (
+              <div
+                key={`${c.source_key}-${c.external_code}-${idx}`}
+                className="flex flex-col gap-1.5 rounded-xl border border-amber-200/80 bg-white p-2.5 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-semibold text-[#172B3A] leading-snug">{c.display_name}</p>
+                  <p className="text-[10.5px] text-[#64748b]">
+                    <span className={c.region === "India" ? "font-semibold text-[#0D9488]" : "font-medium text-[#087fb9]"}>
+                      {c.region}
+                    </span>{" "}
+                    · {c.source_name}
+                    {c.strength ? ` · ${c.strength}` : ""}
+                    {c.dosage_form ? ` · ${c.dosage_form}` : ""}
+                    {typeof c.match_score === "number" ? ` · ${Math.round(c.match_score)}% match` : ""}
+                  </p>
+                </div>
+                {onConfirmCandidate && (
+                  <button
+                    type="button"
+                    onClick={() => onConfirmCandidate(med, c)}
+                    className="shrink-0 rounded-lg bg-[#0D9488] px-2.5 py-1 text-[10.5px] font-semibold text-white hover:bg-[#115E59] cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {ol && (status === "identified" || status === "user_confirmed") && match && (
+        <div className="space-y-1.5 border-t border-[#e1eef8] pt-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <span className={`rounded-full px-2 py-0.5 font-semibold ${match.region === "India" ? "bg-[#E8F7F4] text-[#115E59]" : "bg-[#EDF5FC] text-[#087fb9]"}`}>
+              {match.region} Source
+            </span>
+            <span className="font-medium text-[#475569]">{match.source_name}</span>
+            {match.external_code && <span className="font-mono text-[#718096]">({match.code_system}: {match.external_code})</span>}
+          </div>
+          <p><strong className="text-[#172B3A]">Identified:</strong> {match.display_name}</p>
+          {ol.terminology_mapping && (
+            <p className="rounded-lg border border-[#dce9f5] bg-white px-2.5 py-1.5 text-[10.5px] text-[#475569]">
+              <strong className="text-[#087fb9]">Terminology mapping:</strong>{" "}
+              {ol.terminology_mapping.explanation}
+            </p>
+          )}
+          {match.generic_name && <p><strong className="text-[#172B3A]">Generic name:</strong> {match.generic_name}</p>}
+          {match.brand_name && <p><strong className="text-[#172B3A]">Brand name:</strong> {match.brand_name}</p>}
+          {match.active_ingredients?.length > 0 && (
+            <p><strong className="text-[#172B3A]">Active ingredients:</strong> {match.active_ingredients.join(", ")}</p>
+          )}
+          <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+            {match.strength && <span><strong className="text-[#172B3A]">Strength:</strong> {match.strength}</span>}
+            {match.dosage_form && <span><strong className="text-[#172B3A]">Form:</strong> {match.dosage_form}</span>}
+            {match.route && <span><strong className="text-[#172B3A]">Route:</strong> {match.route}</span>}
+          </div>
+          {match.manufacturer && <p><strong className="text-[#172B3A]">Manufacturer:</strong> {match.manufacturer}</p>}
+          {(match.common_uses || match.side_effects || match.precautions || match.contraindications) ? (
+            <details className="mt-1.5 rounded-xl border border-[#e1eef8] bg-white">
+              <summary className="cursor-pointer px-3 py-2 text-[11px] font-semibold text-[#087fb9]">
+                View Online Clinical Information
+              </summary>
+              <div className="space-y-1.5 border-t border-[#edf3f9] px-3 py-2.5 text-[11px] leading-relaxed text-[#334155]">
+                {match.common_uses && <p><strong className="text-[#172B3A]">Common uses:</strong> {match.common_uses}</p>}
+                {match.side_effects && <p><strong className="text-[#172B3A]">Side effects:</strong> {match.side_effects}</p>}
+                {match.precautions && <p><strong className="text-[#172B3A]">Precautions / Warnings:</strong> {match.precautions}</p>}
+                {match.contraindications && <p><strong className="text-[#172B3A]">Contraindications:</strong> {match.contraindications}</p>}
+              </div>
+            </details>
+          ) : (
+            <p className="text-[10.5px] italic text-[#94a3b8]">
+              Detailed clinical label information was not provided by the queried sources for this exact medicine/formulation.
+            </p>
+          )}
+          {missingLabels.length > 0 && (
+            <p className="text-[10px] text-[#64748b]">
+              <strong className="text-[#475569]">Not retrieved:</strong> {missingLabels.join(", ")}.
+            </p>
+          )}
+          {ol.fetched_at && (
+            <p className="text-[10px] text-[#94a3b8]">Source fetched: {formatRxDate(ol.fetched_at)}</p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

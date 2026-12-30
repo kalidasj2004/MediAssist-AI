@@ -168,7 +168,17 @@ _FREQUENCY_RE = re.compile(
     re.IGNORECASE,
 )
 _DURATION_RE = re.compile(
-    r"\b(?:for\s+|x\s*)?(\d+\s*(?:day|days|week|weeks|month|months))\b",
+    r"\b(?:for\s+|x\s*)?("
+    r"\d+\s*(?:day|days|week|weeks|month|months)|"
+    r"regular\s+use|regularly|regular|"
+    r"continuous\s+use|continuously|continuous|"
+    r"ongoing(?:\s+(?:medication|use|therapy))?|"
+    r"long[\-\s]+term(?:\s+use)?|"
+    r"(?:until|till)\s+(?:next\s+)?(?:review|follow[\-\s]?up|finished|completed|directed)|"
+    r"as\s+directed(?:\s+by\s+(?:the\s+)?(?:doctor|physician))?|"
+    r"as\s+advised(?:\s+by\s+(?:the\s+)?(?:doctor|physician))?|"
+    r"lifetime|lifelong"
+    r")\b",
     re.IGNORECASE,
 )
 _INSTRUCTION_RE = re.compile(
@@ -581,18 +591,20 @@ _INLINE_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 _PHONE_RE = re.compile(r"(\+?\d[\d\s\-]{8,14}\d)")
-_NUMBERED_MED_START_RE = re.compile(r"^(\d{1,2})\s*[\|.\)]\s*(.+)$|^(\d{1,2})\s+([A-Z][A-Z0-9]{3,}\b.*)$")
+_NUMBERED_MED_START_RE = re.compile(
+    r"^(\d{1,2})\s*[\|.\)]\s*(.+)$|^(\d{1,2})\s+([A-Za-z][A-Za-z0-9\+\-]{2,}\b.*)$"
+)
 _ROUTE_MAP = [
-    (re.compile(r"\b(?:inhaler|transhaler|inhale|rotacap|nebuli[sz]e)\b", re.I), "Inhalation"),
+    (re.compile(r"\b(?:inhaler|transhaler|inhale|inhalation|rotacap|nebuli[sz]e)\b", re.I), "Inhalation"),
     (re.compile(r"\b(?:tablet|tab|capsule|cap|syrup|syp|suspension|oral)\b", re.I), "Oral"),
-    (re.compile(r"\b(?:cream|ointment|gel|lotion|externally)\b", re.I), "Topical"),
+    (re.compile(r"\b(?:cream|ointment|gel|lotion|externally|topical)\b", re.I), "Topical"),
     (re.compile(r"\b(?:eye\s*drop|ear\s*drop|nasal\s*drop|drops?)\b", re.I), "Drops"),
-    (re.compile(r"\b(?:inj(?:ection)?|iv|im)\b", re.I), "Injection"),
+    (re.compile(r"\b(?:inj(?:ection)?|iv|im|subcutaneous)\b", re.I), "Injection"),
 ]
 _FREQ_STRICT_RE = re.compile(
     r"\b(\d\s*-\s*\d\s*-\s*\d(?:\s*-\s*\d)?|OD|BD|BID|TDS|TID|QID|HS|SOS|PRN|STAT|"
     r"once\s+(?:a\s+)?daily|twice\s+(?:a\s+)?daily|thrice\s+(?:a\s+)?daily|"
-    r"regular)\b",
+    r"once\s+nightly|at\s+night|every\s+night|as\s+written[^\n,;]*)\b",
     re.IGNORECASE,
 )
 _QTY_RE = re.compile(
@@ -745,7 +757,7 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
         # Table header lines — NEVER medicines
         if _TABLE_HEADER_RE.search(line) or (
             "dosage" in line.lower() and re.search(r"\|", line)
-        ):
+        ) or re.match(r"^(?:no\.?|#)\s+medicine\b", line, re.I) or re.match(r"^medication\s+orders?$", line, re.I):
             section = "rx_table"
             current_block = None
             continue
@@ -756,22 +768,52 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
             current_block = None
             continue
 
-        # Registration number (anywhere)
+        # Registration number (anywhere) — extract ONLY the code value, never the label!
         if _REG_LINE_RE.search(line):
             m_reg = re.search(
-                r"(?:regd?\.?\s*(?:no|number|#)|registration\s*(?:no|number))\s*[:\-]?\s*([A-Za-z0-9/\-]{3,25})",
+                r"(?:regd?\.?\s*(?:no|number|#)|registration\s*(?:no|number|#))[\s.:\-]+([A-Za-z0-9/\-]{3,30})",
                 line, re.I,
             )
-            doctor["registration_number"] = m_reg.group(1).strip() if m_reg else line
+            if m_reg:
+                doctor["registration_number"] = m_reg.group(1).strip(" .:-")
+            continue
+
+        # Phone line inside clinic/hospital header or footer
+        if re.search(r"\b(?:phone|tel|mob(?:ile)?|contact)\s*[:\-]?\s*\+?\d", line, re.I):
+            m_ph = _PHONE_RE.search(line)
+            if m_ph:
+                hospital["contact"] = m_ph.group(1).strip()
+            addr_part = re.split(r"\|\s*(?:phone|tel|mob|contact)\b|(?:phone|tel|mob|contact)\s*[:\-]", line, maxsplit=1, flags=re.I)[0].strip(" |,-")
+            if addr_part and section == "header":
+                hospital["details"].append(addr_part)
             continue
 
         # Doctor name / qualifications / consultant + hospital split (only in header!)
         if section == "header":
+            # Skip generic document title banners
+            if re.match(r"^(?:synthetic\s+test|medical\s+prescription|digital\s+prescription|outpatient\s+prescription)", line, re.I):
+                continue
+
             if re.match(r"^(?:dr\.?\s+|doctor\s*[:\-]?\s*)", line, re.IGNORECASE):
-                clean_doc = re.split(r"[,|]|M\.?B\.?B\.?S|M\.?D\.?|M\.?S\.?", line, flags=re.I)[0].strip(" .:-")
-                doctor["name"] = clean_doc or doctor["name"]
-                if _QUAL_SPEC_RE.search(line):
-                    doctor["qualifications"] = line
+                # Fix glued degree abbreviations emitted by PDF extractors (e.g., "MenonMBBS")
+                spaced = re.sub(r"([a-z])(MBBS|M\.B\.B\.S|MD|M\.D\.|MS|M\.S\.|DNB|DM|BDS|FRCS)\b", r"\1 \2", line)
+                # Separate pipe-delimited specialization/affiliation first
+                pipe_parts = [p.strip() for p in spaced.split("|") if p.strip()]
+                main_part = pipe_parts[0]
+                for extra in pipe_parts[1:]:
+                    if not doctor["specialization"] and re.search(r"consultant|specialist|physician|surgeon|cardiologist|pulmonologist|pediatrician|dermatologist|neurologist", extra, re.I):
+                        doctor["specialization"] = extra
+                    elif not hospital["name"] and re.search(r"hospital|clinic|nursing|medical\s+cent|polyclinic", extra, re.I):
+                        hospital["name"] = extra
+
+                m_qual_split = re.search(r"[,|\s]+(M\.?B\.?B\.?S\.?|M\.?D\.?|M\.?S\.?|DNB|DM|BDS|FRCS)\b", main_part, re.I)
+                if m_qual_split:
+                    doctor["name"] = main_part[: m_qual_split.start()].strip(" .,-|")
+                    qual_only = main_part[m_qual_split.start():].strip(" .,-|")
+                    if qual_only:
+                        doctor["qualifications"] = qual_only
+                else:
+                    doctor["name"] = main_part.strip(" .,-|")
                 continue
 
             if re.search(r"consultant|specialist|pulmonologist|cardiologist|physician|surgeon|pediatrician|dermatologist|neurologist", line, re.I):
@@ -813,21 +855,31 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
                 patient["prescription_date"] = m_dt.group(1).strip()
             continue
 
-        if _PATIENT_LINE_RE.search(line) or re.search(r"\bprescription\s*id\b", line, re.I):
+        # Space- or colon-delimited patient metadata (e.g. "Patient Aarav Testpatient Age / Sex 35 years / Male")
+        if _PATIENT_LINE_RE.search(line) or re.search(r"\bprescription\s*id\b|\bpatient\s+id\b|\bage\s*/\s*sex\b", line, re.I):
             section = "patient"
-            m_p = _PATIENT_RE.search(line)
-            if m_p and not patient["name"]:
-                patient["name"] = re.split(r"[,|]|Age|Sex|Gender|Date|Patient\s*ID|Prescription\s*ID", m_p.group(1), flags=re.I)[0].strip(" .:-")
-            m_pid = re.search(r"\b(?:patient\s*id|uhid|mrn)\s*[:\-]?\s*([A-Za-z0-9/\-]{2,25})", line, re.I)
+            m_p_labeled = _PATIENT_RE.search(line)
+            m_p_space = re.match(
+                r"^patient(?:\s+name)?\s+([A-Za-z][A-Za-z\s\.]{1,45}?)(?=\s+(?:age|sex|gender|date|patient\s*id|id)\b|$)",
+                line,
+                re.I,
+            )
+            if not patient["name"]:
+                if m_p_labeled and not re.match(r"^id\b", m_p_labeled.group(1).strip(), re.I):
+                    patient["name"] = re.split(r"[,|]|Age|Sex|Gender|Date|Patient\s*ID|Prescription\s*ID", m_p_labeled.group(1), flags=re.I)[0].strip(" .:-")
+                elif m_p_space and not re.match(r"^id\b", m_p_space.group(1).strip(), re.I):
+                    patient["name"] = m_p_space.group(1).strip(" .:-")
+
+            m_pid = re.search(r"\b(?:patient\s*id|uhid|mrn)[\s:\-]+([A-Za-z0-9/\-]{2,25})", line, re.I)
             if m_pid:
                 patient["patient_id"] = m_pid.group(1).strip()
-            m_rxid = re.search(r"\bprescription\s*id\s*[:\-]?\s*([A-Za-z0-9/\-]{2,25})", line, re.I)
+            m_rxid = re.search(r"\bprescription\s*id[\s:\-]+([A-Za-z0-9/\-]{2,25})", line, re.I)
             if m_rxid:
                 patient["prescription_id"] = m_rxid.group(1).strip()
-            m_age = re.search(r"\bage\s*[:\-]?\s*(\d{1,3}\s*(?:y|yrs?|years?)?)", line, re.I)
+            m_age = re.search(r"\bage(?:\s*/\s*sex)?[\s:\-]+(\d{1,3}\s*(?:y|yrs?|years?)?)", line, re.I)
             if m_age and not patient["age"]:
                 patient["age"] = m_age.group(1).strip()
-            m_gen = re.search(r"\b(?:sex|gender)\s*[:\-]?\s*(male|female|other|m|f)\b", line, re.I)
+            m_gen = re.search(r"(?:sex|gender)[\s:\-/]+(?:\d{1,3}\s*(?:y|yrs?|years?)?\s*/\s*)?(male|female|other)\b", line, re.I)
             if m_gen and not patient["gender"]:
                 patient["gender"] = m_gen.group(1).strip().title()
             m_dt = _INLINE_DATE_RE.search(line)
@@ -841,25 +893,33 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
                 patient["prescription_date"] = m_dt.group(1).strip()
             continue
 
-        # Diagnosis / Vitals
-        if _DIAGNOSIS_RE.search(line) or re.search(r"\bheight\s*:|\bweight\s*:|\btemperature\s*:|\bicd-10\b", line, re.I):
+        # Clinical notes / Diagnosis / Vitals (stop any active medicine block)
+        if _DIAGNOSIS_RE.search(line) or re.search(r"^clinical\s+notes?$|^working\s+impression|^presenting\s+complaints?|^electronic\s+test\s+signature|^additional\s+extraction|^test\s+coverage|\bheight\s*:|\bweight\s*:|\btemperature\s*:|\bicd-10\b", line, re.I):
+            section = "notes" if section == "patient" else section
             other_info.append(line)
             current_block = None
             continue
 
-        # Numbered medicine row start (e.g. "1 | SALBAIR TRANSHALER INHALER 1-0-0-1")
+        # Numbered medicine row start (e.g. "1 Azithromycin 500 mg Tablet / Oral ..." or "1 | SALBAIR ...")
         m_num = _NUMBERED_MED_START_RE.match(line)
-        if m_num:
+        if m_num and not re.search(r"\bsputum\b|\bx-?ray\b|\busg\b", line, re.I):
             section = "rx_table"
             body = (m_num.group(2) or m_num.group(4) or "").strip()
-            # Clean trailing timing/form words for brand hint
-            brand_hint = re.split(r"\b\d\s*-\s*\d\s*-\s*\d|\b\d+\s*(?:days?|tablets?|capsules?)\b|\b(?:OD|BD|TDS|QID|HS)\b", body, flags=re.I)[0]
-            brand_hint = re.sub(r"\s+(?:tablet|tab|capsule|cap|inhaler|syrup|syp)\b.*$", "", brand_hint, flags=re.I).strip(" |-:,.")
+            # Clean trailing form/route/timing words for medicine/brand hint
+            name_hint = re.split(
+                r"\s+(?:tablet|tab|capsule|cap|inhaler|syrup|syp|injection|inj|cream|ointment|gel|drops?|spray|patch|sachet)\s*(?:/|\b)|"
+                r"\b\d\s*-\s*\d\s*-\s*\d|\b\d+\s*(?:days?|tablets?|capsules?|inhalers?)\b|"
+                r"\b(?:OD|BD|TDS|QID|HS|once\s+daily|twice\s+daily|once\s+nightly|regular)\b",
+                body,
+                flags=re.I,
+            )[0].strip(" |-:,.")
             timing = _parse_timing_fields(body)
+            # Keep full composition (including strengths & "+" combo) when present on line 1
+            generic_seed = name_hint if ("+" in name_hint or _STRENGTH_RE.search(name_hint)) else ""
             current_block = {
                 "brand_line": body,
-                "brand_name": brand_hint,
-                "generic_line": "",
+                "brand_name": re.sub(r"\bper\s+actuation\b", "", name_hint, flags=re.I).strip(" |-:,."),
+                "generic_line": generic_seed,
                 "lines": [line],
                 "frequency": timing["frequency"],
                 "duration": timing["duration"],
@@ -890,10 +950,18 @@ def parse_structured_prescription(raw_text: str, db=None) -> dict:
             if not current_block["route"] and timing["route"]:
                 current_block["route"] = timing["route"]
 
-            if _STRENGTH_RE.search(line) and not current_block["generic_line"]:
-                # Composition line (e.g. "Amoxicillin 500 mg + Clavulanic Acid 125 mg (After food)")
+            if _STRENGTH_RE.search(line):
+                # Merge wrapped combination lines like "2 Levocetirizine 5 mg + Montelukast" + "10 mg"
                 comp = re.split(r"\(|:|—|\bregular\b|\b\d+\s*(?:inhaler|tablet|cap)", line, flags=re.I)[0].strip(" |-:,.")
-                current_block["generic_line"] = comp
+                if not current_block["generic_line"]:
+                    current_block["generic_line"] = comp
+                elif current_block["generic_line"].endswith("+") or current_block["brand_name"].endswith("+") or re.match(r"^[a-z]+\s+\d", comp, re.I):
+                    current_block["generic_line"] = f"{current_block['generic_line']} {comp}".strip()
+                # Also append missing strength from wrapped line!
+                for st_m in _STRENGTH_RE.findall(line):
+                    st_clean = re.sub(r"\s+", " ", st_m).strip()
+                    if st_clean.lower() not in current_block["strength"].lower():
+                        current_block["strength"] = f"{current_block['strength']} + {st_clean}".strip(" +")
             elif _INSTRUCTION_LINE_RE.search(line) and not _STRENGTH_RE.search(line):
                 clean_inst = re.sub(r"\s+", " ", line).strip()
                 # Avoid duplicating "(Before food)" when already captured verbatim

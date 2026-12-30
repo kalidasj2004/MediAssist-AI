@@ -180,7 +180,21 @@ PRESCRIPTION_MED_EXTRA_COLUMNS = [
     ("suggestions_json", "TEXT"),
     ("confidence_score", "REAL"),
     ("confidence_label", "TEXT NOT NULL DEFAULT 'uncertain'"),
+    ("online_lookup_json", "TEXT"),
 ]
+
+ONLINE_CACHE_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS online_medicine_cache (
+    cache_key TEXT PRIMARY KEY,
+    query_text TEXT NOT NULL,
+    strength TEXT NOT NULL DEFAULT '',
+    dosage_form TEXT NOT NULL DEFAULT '',
+    result_json TEXT NOT NULL,
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT NOT NULL
+);
+"""
 
 
 def _ensure_table_columns(conn: sqlite3.Connection, table: str, columns: list[tuple[str, str]]) -> None:
@@ -197,6 +211,7 @@ def _ensure_medicine_columns(conn: sqlite3.Connection) -> None:
     _ensure_table_columns(conn, "medical_report_results", REPORT_RESULT_EXTRA_COLUMNS)
     _ensure_table_columns(conn, "uploaded_prescriptions", PRESCRIPTION_EXTRA_COLUMNS)
     _ensure_table_columns(conn, "prescription_medicines", PRESCRIPTION_MED_EXTRA_COLUMNS)
+    conn.execute(ONLINE_CACHE_TABLE_SQL)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_medicines_generic ON medicines (generic_name)"
     )

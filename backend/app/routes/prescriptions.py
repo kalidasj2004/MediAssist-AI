@@ -1,6 +1,7 @@
 """Complete Prescription Module API: Digital, Handwritten (TrOCR), Classifier & Re-parse."""
 
 import json
+import re
 from io import BytesIO
 from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request, send_file, session
@@ -16,6 +17,7 @@ from app.services.handwriting_service import (
     recognize_handwritten_prescription,
 )
 from app.services.ocr_service import extract_text_local, get_ocr_capabilities
+from app.services.online_medicine_lookup import lookup_medicine_online
 from app.services.prescription_classifier import classify_prescription_document
 from app.services.prescription_extractor import (
     PrescriptionFileError,
@@ -75,6 +77,13 @@ def _serialize_medicine_row(row, db=None) -> dict:
                 "drug_interactions": m_row["drug_interactions"],
             }
 
+    online_lookup = None
+    if "online_lookup_json" in row.keys() and row["online_lookup_json"]:
+        try:
+            online_lookup = json.loads(row["online_lookup_json"])
+        except (TypeError, json.JSONDecodeError):
+            online_lookup = None
+
     return {
         "id": row["id"],
         "prescription_id": row["prescription_id"],
@@ -92,6 +101,7 @@ def _serialize_medicine_row(row, db=None) -> dict:
         "confidence_label": norm_label,
         "verified": bool(row["verified"]),
         "medicine_info": med_info,
+        "online_lookup": online_lookup,
     }
 
 
@@ -169,7 +179,28 @@ def _load_full_prescription(db, prescription_id: int, user_id: int) -> dict | No
     ]
     data["interaction_check"] = check_verified_interactions(db, reliable_ids)
     data["interaction_check"]["basis"] = "ai_recognized_and_confirmed"
+    data["interaction_check"]["safety_note"] = (
+        "Online medicine lookup results are reference information, not a dedicated drug-interaction check. "
+        "Absence of a listed interaction does not guarantee safety — consult a doctor or pharmacist."
+    )
     return data
+
+
+def _run_and_save_online_lookup(db, prescription_id: int, med_row, force_refresh: bool = False) -> dict:
+    """Privacy-safe online lookup using ONLY extracted medicine name, strength, and form."""
+    result = lookup_medicine_online(
+        medicine_name=med_row["medicine_name"],
+        strength=med_row["strength"] or "",
+        dosage_form=med_row["dosage"] or "",
+        db=db,
+        force_refresh=force_refresh,
+    )
+    db.execute(
+        "UPDATE prescription_medicines SET online_lookup_json = ? WHERE id = ? AND prescription_id = ?",
+        (json.dumps(result), med_row["id"], prescription_id),
+    )
+    db.commit()
+    return result
 
 
 def _insert_medicines(db, rx_id: int, meds: list[dict]) -> None:
@@ -279,6 +310,72 @@ def list_verified_medicines():
     )
 
 
+def _extract_prescription_header_text(file_path: str, mime_type: str) -> str:
+    """Layout-aware header OCR for prescription images (preserves bold/large doctor names).
+
+    Tesseract PSM 6 (single uniform block) often silently drops bold or larger-font
+    doctor headers. Running PSM 4 on the top 25% of the unthresholded upscaled RGB image
+    reliably captures variable-size header lines without altering the prescription body.
+    """
+    if not (mime_type or "").startswith("image/"):
+        return ""
+    try:
+        import subprocess
+        import tempfile
+        from PIL import Image, ImageOps
+        from app.services.ocr_service import get_tesseract_path
+
+        tess = get_tesseract_path()
+        if not tess:
+            return ""
+        with Image.open(file_path) as img:
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            w, h = img.size
+            crop_h = max(120, int(h * 0.25))
+            hdr = img.crop((0, 0, w, crop_h))
+            if hdr.width < 1600:
+                hdr = hdr.resize((hdr.width * 2, hdr.height * 2), Image.LANCZOS)
+            with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                tmp_path = Path(tf.name)
+            try:
+                hdr.save(str(tmp_path), format="PNG")
+                proc = subprocess.run(
+                    [tess, str(tmp_path), "stdout", "--oem", "1", "--psm", "4"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=12,
+                )
+                return proc.stdout if proc.returncode == 0 else ""
+            finally:
+                tmp_path.unlink(missing_ok=True)
+    except Exception:
+        return ""
+
+
+def _merge_missing_header_lines(raw_text: str, header_text: str) -> str:
+    """Prepend any prominent header lines (e.g., bold Dr. name) dropped by full-page PSM 6."""
+    if not header_text:
+        return raw_text
+    existing_norm = {re.sub(r"[^a-z0-9]", "", ln.lower()) for ln in (raw_text or "").splitlines() if ln.strip()}
+    missing = []
+    for ln in header_text.splitlines():
+        clean = ln.strip()
+        if len(clean) < 3:
+            continue
+        key = re.sub(r"[^a-z0-9]", "", clean.lower())
+        if not key or key in existing_norm:
+            continue
+        # Only prepend lines that genuinely look like doctor/hospital/qualification header text
+        if re.search(r"^(?:dr\.?|doctor)\s+|mbbs|m\.?b\.?b\.?s|m\.?d\.?|reg\.?\s*no|consultant|hospital|clinic", clean, re.I):
+            missing.append(clean)
+            existing_norm.add(key)
+    if not missing:
+        return raw_text
+    return "\n".join(missing) + ("\n" + raw_text if raw_text else "")
+
+
 @prescriptions_bp.route("/digital/upload", methods=["POST"])
 @login_required
 def upload_digital_prescription():
@@ -291,7 +388,8 @@ def upload_digital_prescription():
 
     classification = classify_prescription_document(meta["file_path"], meta["mime_type"])
     extraction = extract_document_text(meta["file_path"], meta["mime_type"])
-    raw_text = extraction["raw_text"]
+    header_text = _extract_prescription_header_text(meta["file_path"], meta["mime_type"])
+    raw_text = _merge_missing_header_lines(extraction["raw_text"] or "", header_text)
 
     db = get_db()
     parsed = parse_structured_prescription(raw_text, db=db)
@@ -338,18 +436,31 @@ def upload_digital_prescription():
     _insert_medicines(db, rx_id, extracted_meds)
     db.commit()
 
+    # Automatically run online lookup for each extracted medicine (not restricted to local 284 DB)
+    saved_meds = db.execute(
+        "SELECT id, medicine_name, strength, dosage FROM prescription_medicines WHERE prescription_id = ? ORDER BY id ASC",
+        (rx_id,),
+    ).fetchall()
+    online_summary = {"identified": 0, "ambiguous": 0, "not_found": 0, "api_unavailable": 0}
+    for m_row in saved_meds:
+        res = _run_and_save_online_lookup(db, rx_id, m_row)
+        st = res.get("status", "not_found")
+        if st in online_summary:
+            online_summary[st] += 1
+
     log_activity(
         session["user_id"],
         "prescription_uploaded",
-        f"Analyzed digital prescription '{meta['original_filename']}' ({len(extracted_meds)} medicine(s)).",
+        f"Analyzed digital prescription '{meta['original_filename']}' ({len(extracted_meds)} medicine(s), {online_summary['identified']} identified online).",
         "prescription",
         rx_id,
     )
 
     return jsonify(
         {
-            "message": "Digital prescription analyzed. Please verify all details.",
+            "message": "Digital prescription analyzed with online medicine lookup.",
             "ocr_message": extraction["message"],
+            "online_lookup_summary": online_summary,
             "classification": classification,
             "prescription": _load_full_prescription(db, rx_id, session["user_id"]),
         }
@@ -747,3 +858,119 @@ def delete_prescription(prescription_id: int):
     db.commit()
     log_activity(session["user_id"], "prescription_deleted", f"Deleted prescription '{row['original_filename']}'.", "prescription", prescription_id)
     return jsonify({"message": "Prescription deleted successfully."})
+
+
+@prescriptions_bp.route("/<int:prescription_id>/medicines/<int:med_id>/lookup", methods=["POST"])
+@login_required
+def lookup_single_prescription_medicine(prescription_id: int, med_id: int):
+    """Run or refresh online medicine lookup for one extracted medicine row."""
+    db = get_db()
+    if not db.execute(
+        "SELECT id FROM uploaded_prescriptions WHERE id = ? AND user_id = ?",
+        (prescription_id, session["user_id"]),
+    ).fetchone():
+        return jsonify({"error": "Prescription record not found."}), 404
+    med_row = db.execute(
+        "SELECT id, medicine_name, strength, dosage FROM prescription_medicines WHERE id = ? AND prescription_id = ?",
+        (med_id, prescription_id),
+    ).fetchone()
+    if med_row is None:
+        return jsonify({"error": "Extracted medicine row not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    force = bool(data.get("force", False))
+    result = _run_and_save_online_lookup(db, prescription_id, med_row, force_refresh=force)
+    return jsonify(
+        {
+            "message": result.get("message", "Online lookup completed."),
+            "online_lookup": result,
+            "prescription": _load_full_prescription(db, prescription_id, session["user_id"]),
+        }
+    )
+
+
+@prescriptions_bp.route("/<int:prescription_id>/online-lookup", methods=["POST"])
+@login_required
+def lookup_all_prescription_medicines(prescription_id: int):
+    """Run online medicine lookup across all medicines in a prescription."""
+    db = get_db()
+    if not db.execute(
+        "SELECT id FROM uploaded_prescriptions WHERE id = ? AND user_id = ?",
+        (prescription_id, session["user_id"]),
+    ).fetchone():
+        return jsonify({"error": "Prescription record not found."}), 404
+    data = request.get_json(silent=True) or {}
+    force = bool(data.get("force", False))
+
+    med_rows = db.execute(
+        "SELECT id, medicine_name, strength, dosage FROM prescription_medicines WHERE prescription_id = ? ORDER BY id ASC",
+        (prescription_id,),
+    ).fetchall()
+    summary = {"identified": 0, "ambiguous": 0, "not_found": 0, "api_unavailable": 0}
+    for m_row in med_rows:
+        res = _run_and_save_online_lookup(db, prescription_id, m_row, force_refresh=force)
+        st = res.get("status", "not_found")
+        if st in summary:
+            summary[st] += 1
+
+    return jsonify(
+        {
+            "message": f"Online lookup complete for {len(med_rows)} medicine(s).",
+            "summary": summary,
+            "prescription": _load_full_prescription(db, prescription_id, session["user_id"]),
+        }
+    )
+
+
+@prescriptions_bp.route("/<int:prescription_id>/medicines/<int:med_id>/confirm-candidate", methods=["POST"])
+@login_required
+def confirm_online_candidate(prescription_id: int, med_id: int):
+    """Let the user confirm one online candidate from an ambiguous lookup while keeping raw OCR text."""
+    db = get_db()
+    if not db.execute(
+        "SELECT id FROM uploaded_prescriptions WHERE id = ? AND user_id = ?",
+        (prescription_id, session["user_id"]),
+    ).fetchone():
+        return jsonify({"error": "Prescription record not found."}), 404
+    med_row = db.execute(
+        "SELECT id, online_lookup_json FROM prescription_medicines WHERE id = ? AND prescription_id = ?",
+        (med_id, prescription_id),
+    ).fetchone()
+    if med_row is None:
+        return jsonify({"error": "Extracted medicine row not found."}), 404
+
+    data = request.get_json(silent=True) or {}
+    candidate = data.get("candidate")
+    if not isinstance(candidate, dict) or not candidate.get("display_name"):
+        return jsonify({"error": "Valid candidate object is required."}), 400
+
+    current_lookup = {}
+    if med_row["online_lookup_json"]:
+        try:
+            current_lookup = json.loads(med_row["online_lookup_json"])
+        except (TypeError, json.JSONDecodeError):
+            current_lookup = {}
+
+    # Preserve clinical enrichment if already retrieved for this lookup
+    clinical = current_lookup.get("clinical_info")
+    merged_match = dict(candidate)
+    if clinical:
+        for field in ("common_uses", "side_effects", "precautions", "contraindications", "drug_interactions", "manufacturer"):
+            if not merged_match.get(field) and clinical.get(field):
+                merged_match[field] = clinical[field]
+
+    current_lookup["status"] = "user_confirmed"
+    current_lookup["match"] = merged_match
+    current_lookup["message"] = f"User confirmed match from {candidate.get('source_name', 'online source')} ({candidate.get('region', 'Unknown')})."
+
+    db.execute(
+        "UPDATE prescription_medicines SET online_lookup_json = ?, verified = 1 WHERE id = ? AND prescription_id = ?",
+        (json.dumps(current_lookup), med_id, prescription_id),
+    )
+    db.commit()
+    return jsonify(
+        {
+            "message": "Online medicine match confirmed.",
+            "prescription": _load_full_prescription(db, prescription_id, session["user_id"]),
+        }
+    )

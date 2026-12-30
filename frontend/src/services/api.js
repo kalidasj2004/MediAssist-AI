@@ -109,6 +109,21 @@ export const api = {
     request(`/prescriptions/${prescriptionId}/medicines/${medId}`, {
       method: "DELETE",
     }),
+  lookupPrescriptionMedicineOnline: (prescriptionId, medId, force = false) =>
+    request(`/prescriptions/${prescriptionId}/medicines/${medId}/lookup`, {
+      method: "POST",
+      body: { force },
+    }),
+  lookupAllPrescriptionMedicinesOnline: (prescriptionId, force = false) =>
+    request(`/prescriptions/${prescriptionId}/online-lookup`, {
+      method: "POST",
+      body: { force },
+    }),
+  confirmOnlineCandidate: (prescriptionId, medId, candidate) =>
+    request(`/prescriptions/${prescriptionId}/medicines/${medId}/confirm-candidate`, {
+      method: "POST",
+      body: { candidate },
+    }),
   getVerifiedPrescriptionMedicines: () => request("/prescriptions/verified-medicines"),
   deletePrescription: (id) => request(`/prescriptions/${id}`, { method: "DELETE" }),
 

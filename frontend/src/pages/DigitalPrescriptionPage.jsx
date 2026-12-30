@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FileCheck2,
   FileText,
+  Globe,
   Info,
   Plus,
   Search,
@@ -61,6 +62,8 @@ export default function DigitalPrescriptionPage() {
   const [showAddForm, setShowAddForm] = useState(false);
   const [newMed, setNewMed] = useState(EMPTY_MED);
   const [addingMed, setAddingMed] = useState(false);
+  const [lookupBusyId, setLookupBusyId] = useState(null);
+  const [lookupAllBusy, setLookupAllBusy] = useState(false);
 
   const showToast = useCallback((message, type = "success") => {
     setToast({ message, type });
@@ -250,9 +253,49 @@ export default function DigitalPrescriptionPage() {
     }
   };
 
+  const handleLookupOnline = async (med, force = false) => {
+    if (!activeRx) return;
+    setLookupBusyId(med.id);
+    try {
+      const data = await api.lookupPrescriptionMedicineOnline(activeRx.id, med.id, force);
+      setActiveRx(data.prescription);
+      showToast(data.message || "Online lookup updated.");
+    } catch (err) {
+      showToast(err.message || "Online lookup failed.", "error");
+    } finally {
+      setLookupBusyId(null);
+    }
+  };
+
+  const handleLookupAllOnline = async () => {
+    if (!activeRx) return;
+    setLookupAllBusy(true);
+    try {
+      const data = await api.lookupAllPrescriptionMedicinesOnline(activeRx.id, true);
+      setActiveRx(data.prescription);
+      showToast(data.message || "Online lookup complete.");
+    } catch (err) {
+      showToast(err.message || "Online lookup failed.", "error");
+    } finally {
+      setLookupAllBusy(false);
+    }
+  };
+
+  const handleConfirmCandidate = async (med, candidate) => {
+    if (!activeRx) return;
+    try {
+      const data = await api.confirmOnlineCandidate(activeRx.id, med.id, candidate);
+      setActiveRx(data.prescription);
+      showToast(`Confirmed "${candidate.display_name}".`);
+    } catch (err) {
+      showToast(err.message || "Could not confirm online match.", "error");
+    }
+  };
+
   const meds = activeRx?.medicines || [];
   const readyCount = meds.filter((m) => m.verified || m.confidence_label === "high").length;
   const reviewCount = meds.length - readyCount;
+  const onlineIdentifiedCount = meds.filter((m) => m.online_lookup?.status === "identified" || m.online_lookup?.status === "user_confirmed").length;
   const readyPct = meds.length ? Math.round((readyCount / meds.length) * 100) : 0;
 
   const filteredMeds = useMemo(() => {
@@ -386,7 +429,7 @@ export default function DigitalPrescriptionPage() {
                       </span>
                     </div>
                     <p className="text-xs text-[#718096]">
-                      {readyCount} AI-recognized · {reviewCount} need attention ({readyPct}% auto-identified)
+                      {readyCount} AI-recognized · {onlineIdentifiedCount} identified online · {reviewCount} need attention ({readyPct}% AI extraction)
                     </p>
                   </div>
 
@@ -410,6 +453,14 @@ export default function DigitalPrescriptionPage() {
                       <option value="review">Needs Review</option>
                       <option value="low">Unable to Recognize</option>
                     </select>
+                    <button
+                      type="button"
+                      disabled={lookupAllBusy || meds.length === 0}
+                      onClick={handleLookupAllOnline}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#cfe2f2] bg-[#EDF5FC] px-3.5 py-2 text-xs font-semibold text-[#087fb9] hover:bg-[#dcecf8] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Globe className="h-3.5 w-3.5" /> {lookupAllBusy ? "Looking up..." : "Lookup All Online"}
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowAddForm((v) => !v)}
@@ -465,6 +516,9 @@ export default function DigitalPrescriptionPage() {
                       onToggleVerify={toggleVerify}
                       onDelete={handleDeleteMed}
                       onApplySuggestion={applySuggestion}
+                      onLookupOnline={handleLookupOnline}
+                      onConfirmCandidate={handleConfirmCandidate}
+                      lookingUpOnline={lookupBusyId === med.id}
                     />
                   ))}
                 </div>
@@ -480,6 +534,11 @@ export default function DigitalPrescriptionPage() {
                 <p className="text-[11px] text-[#718096]">
                   Automatically checked across {interactionCheck.checked_count} AI-recognized or user-confirmed medicine(s). Always confirm with your doctor or pharmacist.
                 </p>
+                {interactionCheck.safety_note && (
+                  <p className="rounded-xl border border-[#d6e7f4] bg-[#F8FBFE] p-2.5 text-[11px] text-[#475569]">
+                    {interactionCheck.safety_note}
+                  </p>
+                )}
                 {interactionCheck.warnings?.length > 0 ? (
                   <ul className="space-y-2 text-xs">
                     {interactionCheck.warnings.map((w, i) => (
